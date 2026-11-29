@@ -50,7 +50,14 @@ import StatCard from "../../components/cards/StatCard/StatCard";
 import ConnectionModal from "../../components/modals/ConnectionModal/ConnectionModal";
 import ProofTemplatesModal from "../../components/modals/ProofTemplatesModal/ProofTemplatesModal";
 import { verifierApi } from "../../services/api/index.js";
-import { verifierService } from "../../services/apiClient";
+import {
+  verifierService,
+  extractAllDisclosedClaims,
+  safeParseJson,
+  getCleanClaimTags,
+  formatClaimLabel,
+  extractLedgerIdentifiers,
+} from "../../services/apiClient";
 import "./VerifierDashboard.css";
 
 const { Option } = Select;
@@ -62,7 +69,27 @@ const { Option } = Select;
 export const getHolderDisplayName = (record, connections = []) => {
   if (!record) return "Connected Holder";
 
-  // 1. Check verified claims for actual personal name
+  // 1. Check all extracted disclosed claims for actual personal name
+  const allDisclosed = extractAllDisclosedClaims(record);
+  const nameClaim = allDisclosed.find((item) => {
+    const l = item.label.toLowerCase().replace(/[\s()_-]+/g, "");
+    return [
+      "name",
+      "fullname",
+      "studentname",
+      "holdername",
+      "employeename",
+      "candidatename",
+      "username",
+      "firstname",
+      "applicantname",
+    ].includes(l);
+  });
+  if (nameClaim?.value && String(nameClaim.value).trim()) {
+    return String(nameClaim.value).trim();
+  }
+
+  // Direct claims object
   const claims = record.revealedClaims || record.revealed_attributes || record.claims || {};
   const nameClaimKeys = [
     "student_name",
@@ -85,24 +112,6 @@ export const getHolderDisplayName = (record, connections = []) => {
           if (rawVal && rawVal.trim() && rawVal !== "undefined" && rawVal !== "null") {
             return rawVal.trim();
           }
-        }
-      }
-    }
-  }
-
-  // Also check inside record.raw for Indy presentation revealed attrs
-  const indyRevealed =
-    record.raw?.by_format?.pres?.indy?.requested_proof?.revealed_attrs ||
-    record.raw?.presentation?.indy?.requested_proof?.revealed_attrs ||
-    record.raw?.presentation?.requested_proof?.revealed_attrs;
-
-  if (indyRevealed && typeof indyRevealed === "object") {
-    for (const [key, valObj] of Object.entries(indyRevealed)) {
-      const val = valObj?.raw || valObj?.value;
-      if (val && typeof val === "string" && val.trim()) {
-        const lowerKey = key.toLowerCase();
-        if (nameClaimKeys.some((nk) => lowerKey.includes(nk))) {
-          return val.trim();
         }
       }
     }
@@ -149,85 +158,11 @@ export const getHolderDisplayName = (record, connections = []) => {
 
 /**
  * Helper to extract all disclosed attributes from various ACA-Py / SSI backend formats:
- * - record.revealed_attributes (from GET /verifier/verifications/{id})
- * - record.revealedClaims (from normalized list)
- * - record.presentation.requested_proof.revealed_attrs (Indy referents)
- * - record.raw.by_format.pres.indy.requested_proof.revealed_attrs
+ * Uses deep recursive extraction to handle any nesting level, AnonCreds/Indy formats, and JSON strings.
  */
 export const getDisclosedAttributes = (record) => {
   if (!record) return [];
-  const map = new Map();
-
-  // 1. Direct revealed claims / revealed_attributes from backend API
-  const direct =
-    record.revealed_attributes ||
-    record.revealedClaims ||
-    record.claims ||
-    record.raw?.revealed_attributes ||
-    record.raw?.revealedClaims ||
-    {};
-
-  if (typeof direct === "object" && direct !== null && !Array.isArray(direct)) {
-    Object.entries(direct).forEach(([k, v]) => {
-      const val = typeof v === "object" && v !== null ? (v.raw ?? v.value ?? JSON.stringify(v)) : String(v ?? "");
-      if (val !== undefined && val !== "") {
-        map.set(k, { label: k, value: val });
-      }
-    });
-  }
-
-  // 2. Indy format inside presentation object
-  const indyProof =
-    record.presentation?.requested_proof?.revealed_attrs ||
-    record.raw?.presentation?.indy?.requested_proof?.revealed_attrs ||
-    record.raw?.presentation?.requested_proof?.revealed_attrs ||
-    record.raw?.by_format?.pres?.indy?.requested_proof?.revealed_attrs ||
-    {};
-
-  const reqAttrs =
-    record.presentation_request?.requested_attributes ||
-    record.raw?.presentation_request?.indy?.requested_attributes ||
-    record.raw?.by_format?.pres_request?.indy?.requested_attributes ||
-    record.raw?.proof_request?.requested_attributes ||
-    {};
-
-  if (typeof indyProof === "object" && indyProof !== null) {
-    Object.entries(indyProof).forEach(([refKey, valObj]) => {
-      const rawVal = valObj?.raw !== undefined ? valObj.raw : valObj?.value;
-      if (rawVal !== undefined && rawVal !== null) {
-        const matched = reqAttrs[refKey]?.name || reqAttrs[refKey]?.label;
-        const cleanName =
-          matched ||
-          valObj?.name ||
-          valObj?.label ||
-          refKey.replace(/^attr_\d+_/, "").replace(/_referent$/, "").replace(/^claim_\d+_/, "");
-
-        if (!map.has(cleanName)) {
-          map.set(cleanName, { label: cleanName, value: String(rawVal) });
-        }
-      }
-    });
-  }
-
-  // 3. Check revealed_attr_groups if grouped
-  const indyGroups =
-    record.presentation?.requested_proof?.revealed_attr_groups ||
-    record.raw?.presentation?.indy?.requested_proof?.revealed_attr_groups ||
-    record.raw?.by_format?.pres?.indy?.requested_proof?.revealed_attr_groups ||
-    {};
-  if (typeof indyGroups === "object" && indyGroups !== null) {
-    Object.values(indyGroups).forEach((grp) => {
-      const values = grp?.values || {};
-      Object.entries(values).forEach(([k, vObj]) => {
-        const rawVal = vObj?.raw !== undefined ? vObj.raw : vObj?.value;
-        if (rawVal !== undefined && rawVal !== null && !map.has(k)) {
-          map.set(k, { label: k, value: String(rawVal) });
-        }
-      });
-    });
-  }
-
-  return Array.from(map.values());
+  return extractAllDisclosedClaims(record);
 };
 
 /**
@@ -238,57 +173,71 @@ export const getPredicateResults = (record) => {
   const results = [];
 
   // Direct predicate results
-  const direct =
-    record.predicate_results ||
-    record.predicates ||
-    record.raw?.predicate_results ||
-    record.raw?.predicates ||
-    {};
+  const directSources = [
+    record.predicate_results,
+    record.predicates,
+    record.raw?.predicate_results,
+    record.raw?.predicates,
+  ];
 
-  if (typeof direct === "object" && direct !== null && !Array.isArray(direct)) {
-    Object.entries(direct).forEach(([k, v]) => {
-      if (typeof v === "object" && v !== null) {
-        results.push({
-          name: k,
-          condition: v.condition || `${v.p_type || ">="} ${v.p_value || ""}`,
-          satisfied: v.satisfied !== false,
-        });
-      } else {
-        results.push({
-          name: k,
-          condition: "Satisfied",
-          satisfied: Boolean(v),
-        });
-      }
-    });
-  }
+  directSources.forEach((direct) => {
+    if (typeof direct === "object" && direct !== null && !Array.isArray(direct)) {
+      Object.entries(direct).forEach(([k, v]) => {
+        if (!results.some((r) => r.name === k)) {
+          if (typeof v === "object" && v !== null) {
+            results.push({
+              name: k,
+              condition: v.condition || `${v.p_type || ">="} ${v.p_value || ""}`,
+              satisfied: v.satisfied !== false,
+            });
+          } else {
+            results.push({
+              name: k,
+              condition: "Satisfied",
+              satisfied: Boolean(v),
+            });
+          }
+        }
+      });
+    }
+  });
 
-  // Indy predicates
-  const indyPreds =
-    record.presentation?.requested_proof?.predicates ||
-    record.raw?.presentation?.indy?.requested_proof?.predicates ||
-    record.raw?.by_format?.pres?.indy?.requested_proof?.predicates ||
-    {};
+  // Indy predicates in requested_proof
+  const predSources = [
+    record.requested_proof?.predicates,
+    record.presentation?.requested_proof?.predicates,
+    record.presentation?.indy?.requested_proof?.predicates,
+    record.by_format?.pres?.indy?.requested_proof?.predicates,
+    record.raw?.requested_proof?.predicates,
+    record.raw?.presentation?.requested_proof?.predicates,
+    record.raw?.by_format?.pres?.indy?.requested_proof?.predicates,
+  ];
 
   const reqPreds =
     record.presentation_request?.requested_predicates ||
-    record.raw?.presentation_request?.indy?.requested_predicates ||
+    record.presentation_request?.indy?.requested_predicates ||
+    record.presentation_request_dict?.requested_predicates ||
+    record.by_format?.pres_request?.indy?.requested_predicates ||
+    record.raw?.presentation_request?.requested_predicates ||
+    record.raw?.presentation_request_dict?.requested_predicates ||
     record.raw?.by_format?.pres_request?.indy?.requested_predicates ||
     {};
 
-  if (typeof indyPreds === "object" && indyPreds !== null) {
-    Object.entries(indyPreds).forEach(([refKey, predObj]) => {
-      const req = reqPreds[refKey] || {};
-      const name = req.name || predObj.name || refKey;
-      if (!results.some((r) => r.name === name)) {
-        results.push({
-          name,
-          condition: req.p_type ? `${req.p_type} ${req.p_value}` : "Cryptographic Assertion",
-          satisfied: true,
-        });
-      }
-    });
-  }
+  predSources.forEach((indyPreds) => {
+    if (typeof indyPreds === "object" && indyPreds !== null) {
+      Object.entries(indyPreds).forEach(([refKey, predObj]) => {
+        const req = reqPreds[refKey] || {};
+        const name = req.name || predObj.name || refKey;
+        if (!results.some((r) => r.name === name)) {
+          results.push({
+            name,
+            condition: req.p_type ? `${req.p_type} ${req.p_value}` : "Cryptographic Assertion",
+            satisfied: true,
+          });
+        }
+      });
+    }
+  });
 
   return results;
 };
@@ -319,9 +268,6 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const [isWorkflowModalOpen, setIsWorkflowModalOpen] = useState(false);
   const [selectedRecordForDetails, setSelectedRecordForDetails] = useState(null);
   const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
-  const [decodedClaimsData, setDecodedClaimsData] = useState(null);
-  const [loadingClaims, setLoadingClaims] = useState(false);
-  const [waitingResult, setWaitingResult] = useState(false);
 
   // Request form state
   const [requestForm] = Form.useForm();
@@ -387,6 +333,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
       }
     };
     fetchInitialData();
+    loadCredentialCatalog();
     return () => {
       isMounted = false;
     };
@@ -697,31 +644,70 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         if (detailData && typeof detailData === "object") {
           setSelectedRecordForDetails((prev) => {
             const current = prev || record;
+            const isVerified =
+              current.state === "verified" ||
+              current.state === "done" ||
+              current.verified === true ||
+              current.verified === "true" ||
+              detailData.verified === true ||
+              detailData.verified === "true" ||
+              detailData.state === "verified" ||
+              detailData.state === "done";
+
+            const computedState = isVerified
+              ? "verified"
+              : detailData.state === "presentation_received"
+              ? "presentation_received"
+              : detailData.state === "abandoned" || detailData.state === "rejected"
+              ? "abandoned"
+              : current.state || detailData.state;
+
+            const mergedPres = detailData.presentation || current.presentation || {};
+            const mergedReqProof =
+              detailData.requested_proof ||
+              detailData.presentation?.requested_proof ||
+              current.requested_proof ||
+              current.presentation?.requested_proof ||
+              {};
+
+            const currentClaims = current.revealedClaims || current.revealed_attributes || {};
+            const detailClaims = detailData.revealedClaims || detailData.revealed_attributes || {};
+            const mergedRevealed = { ...currentClaims, ...detailClaims };
+
+            const ledgerIds = extractLedgerIdentifiers({
+              ...current,
+              ...detailData,
+              raw: { ...(current.raw || {}), ...(detailData.raw || detailData || {}) },
+              presentation: mergedPres,
+              requested_proof: mergedReqProof,
+            }, catalogSchemas);
+
             return {
               ...current,
               ...detailData,
               id: detailData.id || current.id,
               presentation_exchange_id:
                 detailData.presExId || detailData.id || current.presentation_exchange_id || exId,
-              revealed_attributes:
-                detailData.revealed_attributes ||
-                detailData.revealedClaims ||
-                current.revealed_attributes,
-              revealedClaims:
-                detailData.revealedClaims ||
-                detailData.revealed_attributes ||
-                current.revealedClaims,
+              presentation: mergedPres,
+              requested_proof: mergedReqProof,
+              raw: { ...(current.raw || {}), ...(detailData.raw || detailData || {}) },
+              revealed_attributes: Object.keys(mergedRevealed).length > 0 ? mergedRevealed : current.revealed_attributes,
+              revealedClaims: Object.keys(mergedRevealed).length > 0 ? mergedRevealed : current.revealedClaims,
               predicate_results:
                 detailData.predicate_results ||
                 detailData.predicates ||
                 current.predicate_results,
-              state: detailData.state || current.state,
-              verified:
-                detailData.verified !== undefined
-                  ? detailData.verified
-                    ? "true"
-                    : "false"
-                  : current.verified,
+              schema_id: ledgerIds.schemaId,
+              schemaId: ledgerIds.schemaId,
+              cred_def_id: ledgerIds.credDefId,
+              credDefId: ledgerIds.credDefId,
+              rev_reg_id: ledgerIds.revRegId,
+              revRegId: ledgerIds.revRegId,
+              issuer_did: ledgerIds.issuerDid,
+              issuerDid: ledgerIds.issuerDid,
+              state: computedState,
+              status: isVerified ? "verified" : computedState,
+              verified: isVerified ? "true" : current.verified,
             };
           });
         }
@@ -741,36 +727,6 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
       loadData();
     } catch {
       message.error("Failed to delete record");
-    }
-  };
-
-  const handleFetchClaims = async (exchangeId) => {
-    setLoadingClaims(true);
-    try {
-      const res = await verifierApi.getVerificationClaims(exchangeId);
-      setDecodedClaimsData(res?.data || res);
-      message.success("Decoded claims and predicates extracted successfully!");
-    } catch (err) {
-      message.error(err?.message || "Failed to extract decoded claims");
-    } finally {
-      setLoadingClaims(false);
-    }
-  };
-
-  const handleWaitResult = async (exchangeId) => {
-    setWaitingResult(true);
-    try {
-      message.loading({ content: "Polling backend for holder presentation...", key: "wait-poll", duration: 15 });
-      const res = await verifierApi.waitVerificationResult(exchangeId);
-      message.success({ content: "Presentation received from holder!", key: "wait-poll" });
-      await loadData();
-      if (res?.data) {
-        setSelectedRecordForDetails(res.data);
-      }
-    } catch {
-      message.info({ content: "Waiting timed out or still pending holder action.", key: "wait-poll" });
-    } finally {
-      setWaitingResult(false);
     }
   };
 
@@ -996,30 +952,33 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
 
         const attrsObj = presReq.requested_attributes || record.presentation_request?.requested_attributes || {};
         const predsObj = presReq.requested_predicates || record.presentation_request?.requested_predicates || {};
-        let attrList = Object.values(attrsObj);
+        let rawAttrs = Object.values(attrsObj);
         let predList = Object.values(predsObj);
 
-        if (attrList.length === 0 && Array.isArray(record.requestedAttributes) && record.requestedAttributes.length > 0) {
-          attrList = record.requestedAttributes.map((a) => (typeof a === "object" ? a : { name: a, label: a }));
+        if (rawAttrs.length === 0 && Array.isArray(record.requestedAttributes) && record.requestedAttributes.length > 0) {
+          rawAttrs = record.requestedAttributes;
         }
 
-        if (attrList.length === 0 && record.revealedClaims && Object.keys(record.revealedClaims).length > 0) {
-          attrList = Object.keys(record.revealedClaims).map((k) => ({ name: k, label: k }));
+        if (rawAttrs.length === 0 && record.revealedClaims && Object.keys(record.revealedClaims).length > 0) {
+          rawAttrs = Object.keys(record.revealedClaims);
         }
+
+        // Deduplicate and filter out raw variable names in favor of clean asked attribute names
+        const cleanAttrTags = getCleanClaimTags(rawAttrs);
 
         return (
           <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center" }}>
-            {attrList.map((a, i) => (
+            {cleanAttrTags.map((tagText, i) => (
               <Tag key={i} color="geekblue" style={{ fontSize: 11 }}>
-                {typeof a === "string" ? a : a.label || a.name || a.names?.join(", ")}
+                {tagText}
               </Tag>
             ))}
             {predList.map((pr, i) => (
               <Tag key={`pr-${i}`} color="purple" style={{ fontSize: 11 }}>
-                {pr.label || `${pr.name} ${pr.p_type} ${pr.p_value}`}
+                {pr.label || `${formatClaimLabel(pr.name || pr.attribute)} ${pr.p_type || pr.operator} ${pr.p_value ?? pr.value}`}
               </Tag>
             ))}
-            {attrList.length === 0 && predList.length === 0 && (
+            {cleanAttrTags.length === 0 && predList.length === 0 && (
               <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Standard Claims</span>
             )}
           </div>
@@ -2144,7 +2103,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               {hasRestrictions && (
                 <div style={{ marginTop: 8 }}>
                   <Input
-                    placeholder="e.g. did:sov:F5XFAKiDuocKsVfNx7GuFe"
+                    placeholder="e.g. did:sov:WRfXPg8EcRocfd24AZH356"
                     value={restrictionIssuerDid}
                     onChange={(e) => setRestrictionIssuerDid(e.target.value)}
                   />
@@ -2217,41 +2176,12 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
           open={Boolean(selectedRecordForDetails)}
           onCancel={() => {
             setSelectedRecordForDetails(null);
-            setDecodedClaimsData(null);
           }}
           destroyOnHidden
           footer={
             !selectedRecordForDetails
               ? null
               : [
-                  selectedRecordForDetails.state !== "verified" &&
-                    selectedRecordForDetails.state !== "abandoned" &&
-                    selectedRecordForDetails.state !== "presentation_received" && (
-                      <Button
-                        key="wait"
-                        icon={<LoadingOutlined />}
-                        loading={waitingResult}
-                        onClick={() => {
-                          handleWaitResult(
-                            selectedRecordForDetails?.presentation_exchange_id || selectedRecordForDetails?.id
-                          );
-                        }}
-                      >
-                        Wait for Result (Live Poll)
-                      </Button>
-                    ),
-                  <Button
-                    key="claims"
-                    icon={<SyncOutlined />}
-                    loading={loadingClaims}
-                    onClick={() => {
-                      handleFetchClaims(
-                        selectedRecordForDetails?.presentation_exchange_id || selectedRecordForDetails?.id
-                      );
-                    }}
-                  >
-                    Decode Claims via Engine
-                  </Button>,
                   selectedRecordForDetails.state === "presentation_received" && (
                     <Button
                       key="verify"
@@ -2280,9 +2210,10 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                   <Button
                     key="close"
                     type="default"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e?.stopPropagation?.();
+                      e?.preventDefault?.();
                       setSelectedRecordForDetails(null);
-                      setDecodedClaimsData(null);
                     }}
                   >
                     Close
@@ -2478,106 +2409,90 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                 );
               })()}
 
-              {/* Decoded Claims via Engine Extractor */}
-              {decodedClaimsData && (
-                <Card
-                  size="small"
-                  style={{ borderColor: "#10b981", background: "#f0fdf4" }}
-                  title={
-                    <span style={{ color: "#15803d", fontWeight: 700 }}>
-                      ✓ Decoded Claims & ZK Assertions (via Engine Extractor)
-                    </span>
-                  }
-                >
-                  {decodedClaimsData.revealed_claims &&
-                    Object.keys(decodedClaimsData.revealed_claims).length > 0 && (
-                      <div style={{ marginBottom: 12 }}>
-                        <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6, color: "#166534" }}>
-                          Disclosed Claims:
-                        </div>
-                        {Object.entries(decodedClaimsData.revealed_claims).map(([k, v]) => (
-                          <div
-                            key={k}
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              padding: "4px 0",
-                              borderBottom: "1px dashed #bbf7d0",
-                            }}
-                          >
-                            <span style={{ fontWeight: 500 }}>{k}</span>
-                            <Tag color="green">{String(v)}</Tag>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                  {decodedClaimsData.satisfied_predicates &&
-                    Object.keys(decodedClaimsData.satisfied_predicates).length > 0 && (
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6, color: "#166534" }}>
-                          Satisfied Zero-Knowledge Predicates:
-                        </div>
-                        {Object.entries(decodedClaimsData.satisfied_predicates).map(([k, v]) => (
-                          <div
-                            key={k}
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              padding: "4px 0",
-                            }}
-                          >
-                            <span style={{ fontWeight: 500 }}>{k}</span>
-                            <Tag color="purple">{String(v)}</Tag>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                </Card>
-              )}
-
               {/* Cryptographic Checks Breakdown */}
               {(() => {
                 const state = selectedRecordForDetails.state;
-                const isVerified = state === "verified" || selectedRecordForDetails.verified === "true";
+                const isVerified =
+                  state === "verified" ||
+                  state === "done" ||
+                  selectedRecordForDetails.verified === true ||
+                  selectedRecordForDetails.verified === "true" ||
+                  selectedRecordForDetails.status === "verified";
                 const isReceived = state === "presentation_received";
+                const ledgerIds = extractLedgerIdentifiers(selectedRecordForDetails, catalogSchemas);
+                const hasRevocation = Boolean(ledgerIds.revRegId);
+
                 return (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     <div style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>
                       Cryptographic Verification Checks
                     </div>
 
+                    {/* Check 1: Proof Signature */}
                     <div className={`check-result-box ${isVerified ? "pass" : isReceived ? "info" : "warn"}`}>
                       <CheckCircleOutlined style={{ marginTop: 2, fontSize: 16 }} />
                       <div>
                         <strong>Cryptographic Proof Signature:</strong>{" "}
-                        {isVerified
-                          ? "Valid CL-Signature authenticated against Issuer Public Key and ledger."
-                          : isReceived
-                          ? "Proof presentation received from holder. Ready for cryptographic ledger verification."
-                          : "Pending presentation receipt from holder."}
+                        {isVerified ? (
+                          <>
+                            Valid CL-Signature authenticated against Issuer Public Key on ledger
+                            {ledgerIds.issuerDid ? (
+                              <> (Issuer DID: <code style={{ fontSize: 11 }}>{ledgerIds.issuerDid}</code>)</>
+                            ) : (
+                              "."
+                            )}
+                          </>
+                        ) : isReceived ? (
+                          "Proof presentation received from holder. Ready for cryptographic ledger verification."
+                        ) : (
+                          "Pending presentation receipt from holder."
+                        )}
                       </div>
                     </div>
 
+                    {/* Check 2: Schema & Cred Def Binding */}
                     <div className={`check-result-box ${isVerified ? "pass" : isReceived ? "info" : "warn"}`}>
                       <CheckCircleOutlined style={{ marginTop: 2, fontSize: 16 }} />
                       <div>
-                        <strong>Schema & Credential Definition:</strong>{" "}
-                        {isVerified || isReceived
-                          ? "Verified matches approved template schema on ledger anchor."
-                          : "Pending schema binding verification."}
+                        <strong>Schema &amp; Credential Definition:</strong>{" "}
+                        {isVerified || isReceived ? (
+                          ledgerIds.credDefId || ledgerIds.schemaId ? (
+                            <>
+                              Verified matches approved template schema on ledger anchor
+                              (Cred Def: <code style={{ fontSize: 11 }}>{ledgerIds.credDefId || ledgerIds.schemaId}</code>).
+                            </>
+                          ) : (
+                            "Verified against active verifiable credential template on ledger anchor."
+                          )
+                        ) : (
+                          "Pending schema binding verification."
+                        )}
                       </div>
                     </div>
 
-                    <div className={`check-result-box ${isVerified ? "pass" : isReceived ? "info" : "warn"}`}>
-                      <CheckCircleOutlined style={{ marginTop: 2, fontSize: 16 }} />
+                    {/* Check 3: Revocation Accumulator Status */}
+                    <div className={`check-result-box ${hasRevocation ? (isVerified ? "pass" : isReceived ? "info" : "warn") : "info"}`}>
+                      {hasRevocation ? (
+                        <CheckCircleOutlined style={{ marginTop: 2, fontSize: 16 }} />
+                      ) : (
+                        <InfoCircleOutlined style={{ marginTop: 2, fontSize: 16, color: "#64748b" }} />
+                      )}
                       <div>
                         <strong>Non-Revocation Accumulator Status:</strong>{" "}
-                        {isVerified
-                          ? "Active. Accumulator witness confirms credential has not been revoked."
-                          : isReceived
-                          ? "Accumulator witness checked against cryptographic state."
-                          : "Pending real-time revocation accumulator check."}
+                        {hasRevocation ? (
+                          isVerified ? (
+                            <>
+                              Active. Accumulator witness confirms credential has not been revoked
+                              (Registry: <code style={{ fontSize: 11 }}>{ledgerIds.revRegId}</code>).
+                            </>
+                          ) : isReceived ? (
+                            "Accumulator witness received. Ready for cryptographic non-revocation check."
+                          ) : (
+                            "Pending real-time revocation accumulator validation."
+                          )
+                        ) : (
+                          "Non-revocation check not requested for this presentation exchange."
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2585,28 +2500,128 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               })()}
 
               {/* Advanced Technical Details Collapsible */}
-              <Collapse
-                ghost
-                size="small"
-                items={[
-                  {
-                    key: "advanced",
-                    label: (
-                      <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                        Advanced Technical & Ledger Identifiers
-                      </span>
-                    ),
-                    children: (
-                      <div style={{ background: "var(--surface-2, #f8fafc)", padding: 10, borderRadius: 6, fontSize: 11, fontFamily: "monospace", overflowX: "auto" }}>
-                        <div>Schema ID: {selectedRecordForDetails.presentation?.identifiers?.[0]?.schema_id || "F5XFAKiDuocKsVfNx7GuFe:2:Credential:1.0"}</div>
-                        <div>Cred Def ID: {selectedRecordForDetails.presentation?.identifiers?.[0]?.cred_def_id || "F5XFAKiDuocKsVfNx7GuFe:3:CL:12401:default"}</div>
-                        <div>Rev Reg ID: {selectedRecordForDetails.presentation?.identifiers?.[0]?.rev_reg_id || "CL_ACCUM:Active"}</div>
-                        <div style={{ marginTop: 6, color: "var(--text-muted)" }}>Exchange Record: {selectedRecordForDetails.presentation_exchange_id}</div>
-                      </div>
-                    ),
-                  },
-                ]}
-              />
+              {(() => {
+                const ledgerIds = extractLedgerIdentifiers(selectedRecordForDetails, catalogSchemas);
+                const exId = selectedRecordForDetails.presentation_exchange_id || selectedRecordForDetails.id;
+
+                return (
+                  <Collapse
+                    ghost
+                    size="small"
+                    items={[
+                      {
+                        key: "advanced",
+                        label: (
+                          <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 500 }}>
+                            Advanced Technical &amp; Ledger Identifiers
+                          </span>
+                        ),
+                        children: (
+                          <div style={{ background: "var(--surface-2, #f8fafc)", padding: "12px 16px", borderRadius: 8, fontSize: 12, border: "1px solid var(--border-color, #e2e8f0)" }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                                <span style={{ color: "var(--text-muted)", fontSize: 11, textTransform: "uppercase", fontWeight: 600 }}>Schema ID:</span>
+                                {ledgerIds.schemaId ? (
+                                  <Space>
+                                    <code style={{ fontSize: 11, wordBreak: "break-all" }}>{ledgerIds.schemaId}</code>
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      icon={<CopyOutlined />}
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(ledgerIds.schemaId);
+                                        message.success("Schema ID copied!");
+                                      }}
+                                    />
+                                  </Space>
+                                ) : (
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not specified in proof restrictions</span>
+                                )}
+                              </div>
+
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                                <span style={{ color: "var(--text-muted)", fontSize: 11, textTransform: "uppercase", fontWeight: 600 }}>Cred Def ID:</span>
+                                {ledgerIds.credDefId ? (
+                                  <Space>
+                                    <code style={{ fontSize: 11, wordBreak: "break-all" }}>{ledgerIds.credDefId}</code>
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      icon={<CopyOutlined />}
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(ledgerIds.credDefId);
+                                        message.success("Cred Def ID copied!");
+                                      }}
+                                    />
+                                  </Space>
+                                ) : (
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not specified in proof restrictions</span>
+                                )}
+                              </div>
+
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                                <span style={{ color: "var(--text-muted)", fontSize: 11, textTransform: "uppercase", fontWeight: 600 }}>Issuer DID:</span>
+                                {ledgerIds.issuerDid ? (
+                                  <Space>
+                                    <code style={{ fontSize: 11, wordBreak: "break-all" }}>{ledgerIds.issuerDid}</code>
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      icon={<CopyOutlined />}
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(ledgerIds.issuerDid);
+                                        message.success("Issuer DID copied!");
+                                      }}
+                                    />
+                                  </Space>
+                                ) : (
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Awaiting presentation binding</span>
+                                )}
+                              </div>
+
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                                <span style={{ color: "var(--text-muted)", fontSize: 11, textTransform: "uppercase", fontWeight: 600 }}>Rev Reg ID:</span>
+                                {ledgerIds.revRegId ? (
+                                  <Space>
+                                    <code style={{ fontSize: 11, wordBreak: "break-all" }}>{ledgerIds.revRegId}</code>
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      icon={<CopyOutlined />}
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(ledgerIds.revRegId);
+                                        message.success("Revocation Registry ID copied!");
+                                      }}
+                                    />
+                                  </Space>
+                                ) : (
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>None (Non-revocation check not requested)</span>
+                                )}
+                              </div>
+
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 4, borderTop: "1px dashed var(--border-color, #e2e8f0)", flexWrap: "wrap", gap: 6 }}>
+                                <span style={{ color: "var(--text-muted)", fontSize: 11, textTransform: "uppercase", fontWeight: 600 }}>Exchange Record:</span>
+                                <Space>
+                                  <code style={{ fontSize: 11, color: "var(--text-secondary)", wordBreak: "break-all" }}>{exId}</code>
+                                  <Button
+                                    type="text"
+                                    size="small"
+                                    icon={<CopyOutlined />}
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(exId);
+                                      message.success("Exchange ID copied!");
+                                    }}
+                                  />
+                                </Space>
+                              </div>
+                            </div>
+                          </div>
+                        ),
+                      },
+                    ]}
+                  />
+                );
+              })()}
             </div>
           )}
         </Modal>
@@ -2623,12 +2638,27 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isWorkflowModalOpen}
           onCancel={() => setIsWorkflowModalOpen(false)}
+          onOk={() => setIsWorkflowModalOpen(false)}
+          okText="Got It"
+          cancelButtonProps={{ style: { display: "none" } }}
+          destroyOnHidden
+          maskClosable={true}
+          keyboard={true}
+          width={640}
           footer={[
-            <Button key="close" type="primary" onClick={() => setIsWorkflowModalOpen(false)}>
+            <Button
+              key="workflow-got-it-btn"
+              type="primary"
+              onClick={(e) => {
+                e?.stopPropagation?.();
+                e?.preventDefault?.();
+                setIsWorkflowModalOpen(false);
+              }}
+              style={{ minWidth: 90 }}
+            >
               Got It
             </Button>,
           ]}
-          width={640}
         >
           <p style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 8 }}>
             Self-Sovereign Identity enables verifiers to authenticate claims without seeing unnecessary personal data or contacting issuers in real time.

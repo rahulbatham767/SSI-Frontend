@@ -37,7 +37,7 @@ import DashboardLayout from "../../layouts/DashboardLayout/DashboardLayout";
 import StatCard from "../../components/cards/StatCard/StatCard";
 import ConnectionModal from "../../components/modals/ConnectionModal/ConnectionModal";
 import CredentialDetailsModal from "../../components/modals/CredentialDetailsModal/CredentialDetailsModal";
-import { holderService, deduplicateCredentials } from "../../services/apiClient";
+import { holderService, deduplicateCredentials, getCleanClaimTags } from "../../services/apiClient";
 import "./HolderDashboard.css";
 
 const { Option } = Select;
@@ -479,9 +479,10 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
           ) || credentials[0];
           if (matching?.attrs) displayAttrs = Object.keys(matching.attrs);
         }
+        const cleanTags = getCleanClaimTags(displayAttrs);
         return (
           <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
-            {displayAttrs.map((a) => (
+            {cleanTags.map((a) => (
               <Tag key={a} color="blue">{a}</Tag>
             ))}
           </div>
