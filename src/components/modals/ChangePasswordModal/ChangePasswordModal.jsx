@@ -116,6 +116,8 @@ const ChangePasswordModal = ({ open, onClose }) => {
     <Modal
       open={open}
       onCancel={handleClose}
+      maskClosable={true}
+      keyboard={true}
       footer={null}
       destroyOnHidden
       centered

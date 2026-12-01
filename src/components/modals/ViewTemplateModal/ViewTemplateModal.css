@@ -37,7 +37,9 @@
   position: absolute !important;
   top: 18px !important;
   right: 20px !important;
-  z-index: 20 !important;
+  z-index: 1050 !important;
+  pointer-events: auto !important;
+  cursor: pointer !important;
   width: 32px !important;
   height: 32px !important;
   display: flex !important;

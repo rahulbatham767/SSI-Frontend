@@ -29,11 +29,28 @@ import "./ViewTemplateModal.css";
 
 const { Text } = Typography;
 
-export default function ViewTemplateModal({ visible, onClose, schema, credDef, credDefs = [] }) {
+export default function ViewTemplateModal({ open, visible, onClose, schema, credDef, credDefs = [] }) {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [showJson, setShowJson] = useState(false);
   const [attributeFilter, setAttributeFilter] = useState("");
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [ledgerSchemaData, setLedgerSchemaData] = useState(null);
+
+  useEffect(() => {
+    setInternalOpen(isControlledOpen);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   // Derive initial schema properties
   const schemaId = schema?.id || schema?.schema_id || "";
@@ -180,13 +197,16 @@ export default function ViewTemplateModal({ visible, onClose, schema, credDef, c
           </div>
         </div>
       }
-      open={visible}
-      onCancel={onClose}
+      open={Boolean(internalOpen && isControlledOpen)}
+      onCancel={handleClose}
+      onOk={handleClose}
+      maskClosable={true}
+      keyboard={true}
       width={780}
       centered
       className="schema-details-modal"
       footer={[
-        <Button key="close" type="primary" onClick={onClose} style={{ borderRadius: 8, padding: "0 24px" }}>
+        <Button key="close" type="primary" htmlType="button" onClick={handleClose} style={{ borderRadius: 8, padding: "0 24px" }}>
           Close
         </Button>,
       ]}

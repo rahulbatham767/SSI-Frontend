@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { selectUser } from "../../store/slices/authSlice";
@@ -31,6 +31,7 @@ import {
   PlusOutlined,
   CopyOutlined,
   TeamOutlined,
+  UserOutlined,
   CheckCircleOutlined,
   CheckCircleFilled,
   ClockCircleOutlined,
@@ -141,8 +142,13 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         didInfo?.did ||
         user?.rawDid ||
         user?.did ||
-        "KkFmaEgH6pkHJGnyMtpBm2"
-      ).replace(/^did:sov:/, "");
+        ""
+      ).replace(/^did:sov:/, "").trim();
+
+      let schemaToCredDefMap = {};
+      try {
+        schemaToCredDefMap = JSON.parse(localStorage.getItem("ssi_schema_to_cred_def_map") || "{}");
+      } catch {}
 
       const enrichedDefs = rawDefs.map((def) => {
         const parts = String(def.id || def.cred_def_id || "").split(":");
@@ -151,6 +157,9 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           (s) =>
             s.id === def.schemaId ||
             s.schema_id === def.schemaId ||
+            schemaToCredDefMap[s.id] === def.id ||
+            schemaToCredDefMap[def.id] === s.id ||
+            (s.name && schemaToCredDefMap[`name_${s.name.toLowerCase()}`] === def.id) ||
             (seqNo && String(s.seqNo) === String(seqNo)) ||
             (s.seqNo && def.id && def.id.includes(`:${s.seqNo}:`)) ||
             (seqNo && s.id && s.id.includes(`:${seqNo}:`)) ||
@@ -161,7 +170,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         let finalId = def.id || def.cred_def_id;
         if (!finalId || !finalId.includes(":3:CL:")) {
           const sNo = seqNo || matchingSchema?.seqNo;
-          if (sNo) finalId = `${currentIssuerDid}:3:CL:${sNo}:${def.tag || "default"}`;
+          if (sNo && currentIssuerDid) finalId = `${currentIssuerDid}:3:CL:${sNo}:${def.tag || "default"}`;
         }
         return {
           ...def,
@@ -181,6 +190,9 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           (d) =>
             d.schemaId === s.id ||
             d.schema_id === s.id ||
+            schemaToCredDefMap[s.id] === d.id ||
+            schemaToCredDefMap[d.id] === s.id ||
+            (s.name && schemaToCredDefMap[`name_${s.name.toLowerCase()}`] === d.id) ||
             (s.seqNo && String(d.seqNo) === String(s.seqNo)) ||
             (d.id && s.seqNo && d.id.includes(`:${s.seqNo}:`)) ||
             (d.seqNo && s.id && s.id.includes(`:${d.seqNo}:`)) ||
@@ -188,7 +200,17 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
             (d.tag && s.name && (d.tag.trim().toLowerCase() === s.name.trim().toLowerCase() || s.name.trim().toLowerCase().includes(d.tag.trim().toLowerCase()) || d.tag.trim().toLowerCase().includes(s.name.trim().toLowerCase()))) ||
             (s.attributes && d.attributes && s.attributes.length > 0 && d.attributes.length > 0 && (s.attributes.every((a) => d.attributes.includes(a)) || d.attributes.every((a) => s.attributes.includes(a))))
         );
-        const resolvedCredDefId = matchingDef?.id || matchingDef?.cred_def_id || matchingDef?.credentialDefinitionId || null;
+        const resolvedCredDefId =
+          s.credentialDefinitionId ||
+          s.credDefId ||
+          s.cred_def_id ||
+          matchingDef?.id ||
+          matchingDef?.cred_def_id ||
+          matchingDef?.credentialDefinitionId ||
+          schemaToCredDefMap[s.id] ||
+          schemaToCredDefMap[s.schema_id] ||
+          (s.name ? schemaToCredDefMap[`name_${s.name.toLowerCase()}`] : null) ||
+          null;
         return {
           ...s,
           credDefId: resolvedCredDefId,
@@ -228,9 +250,18 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
       setSchemas(schemasWithCredDefs);
       setCredDefs(enrichedDefs);
-      if (enrichedDefs.length > 0 && !selectedCredDefForIssue) {
-        setSelectedCredDefForIssue(enrichedDefs[0]);
+
+      // Select default cred def owned by current issuer for issuance
+      const myDefs = enrichedDefs.filter((d) => {
+        const author = ((d.id && d.id.split(":")[0]) || d.authorDid || d.issuerDid || "").replace(/^did:sov:/, "").trim();
+        return currentIssuerDid && (author === currentIssuerDid || d.id?.startsWith(currentIssuerDid) || d.isAuthoredByMe);
+      });
+      if (myDefs.length > 0 && !selectedCredDefForIssue) {
+        setSelectedCredDefForIssue(myDefs[0]);
+      } else if (myDefs.length === 0) {
+        setSelectedCredDefForIssue(null);
       }
+
       if (connRes?.success) setConnections(Array.isArray(connRes.data) ? connRes.data : []);
       if (actRes?.success) setActivities(Array.isArray(actRes.data) ? actRes.data : []);
       if (propRes?.success) setProposals(Array.isArray(propRes.data) ? propRes.data : []);
@@ -255,7 +286,54 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
   const userDid = user?.did || (user?.rawDid ? (user.rawDid.startsWith("did:") ? user.rawDid : `did:sov:${user.rawDid}`) : null);
   const fetchedDid = didInfo?.did || (didInfo?.rawDid ? (didInfo.rawDid.startsWith("did:") ? didInfo.rawDid : `did:sov:${didInfo.rawDid}`) : null);
   const currentIssuerDID = fetchedDid || userDid || null;
+  const currentIssuerDidRaw = (currentIssuerDID || "").replace(/^did:sov:/, "").trim();
   const isWalletProvisioned = Boolean(currentIssuerDID || (user?.tenantId && user?.walletId));
+
+  // Scoped schemas: filter schemas authored by current issuer
+  const myAuthoredSchemas = useMemo(() => {
+    if (!Array.isArray(schemas)) return [];
+    const activeDid = currentIssuerDidRaw;
+    let localAuthored = [];
+    if (activeDid) {
+      try {
+        localAuthored = JSON.parse(localStorage.getItem(`ssi_authored_schemas_${activeDid}`) || "[]");
+      } catch {}
+    }
+    return schemas.filter((s) => {
+      if (!activeDid) return false;
+      const sAuthor = (s.authorDid || s.issuerDid || (s.id && s.id.split(":")[0]) || "").replace(/^did:sov:/, "").trim();
+      return (
+        sAuthor === activeDid ||
+        s.isAuthoredByMe ||
+        (s.id && s.id.startsWith(`${activeDid}:`)) ||
+        localAuthored.includes(s.id) ||
+        localAuthored.includes(s.schema_id)
+      );
+    });
+  }, [schemas, currentIssuerDidRaw]);
+
+  // Scoped Credential Definitions: filter cred defs belonging to current issuer
+  const myCredDefs = useMemo(() => {
+    if (!Array.isArray(credDefs)) return [];
+    const activeDid = currentIssuerDidRaw;
+    let localCredDefs = [];
+    if (activeDid) {
+      try {
+        localCredDefs = JSON.parse(localStorage.getItem(`ssi_authored_cred_defs_${activeDid}`) || "[]");
+      } catch {}
+    }
+    return credDefs.filter((d) => {
+      if (!activeDid) return false;
+      const dAuthor = (d.authorDid || d.issuerDid || (d.id && d.id.split(":")[0]) || "").replace(/^did:sov:/, "").trim();
+      return (
+        dAuthor === activeDid ||
+        d.isAuthoredByMe ||
+        (d.id && d.id.startsWith(`${activeDid}:`)) ||
+        localCredDefs.includes(d.id) ||
+        localCredDefs.includes(d.cred_def_id)
+      );
+    });
+  }, [credDefs, currentIssuerDidRaw]);
 
   const handleCopyDID = () => {
     if (!currentIssuerDID) {
@@ -316,7 +394,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         name: values.name.trim(),
         version: (values.version || "1.0").trim(),
         tag: (values.tag || "default").trim(),
-        supportRevocation: values.supportRevocation !== false,
+        supportRevocation: Boolean(values.supportRevocation),
         attributes: [...schemaAttributes],
       });
       setSchemaCreationStep(1);
@@ -343,15 +421,12 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
       const payload = {
         schemaName: name,
-        schema_name: name,
         schemaVersion: version,
-        schema_version: version,
         attributes: attrs,
         requiredHolderAttributes: buildRequiredHolderAttributes(attrs),
         issuanceMode: "AUTO_ISSUE",
-        tag: tag,
+        tag: tag || "default",
         support_revocation: supportRevocation,
-        supportRevocation: supportRevocation,
       };
 
       const res = await issuerService.createSchemaAndCredDef(payload);
@@ -383,7 +458,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
             requiredHolderAttributes: buildRequiredHolderAttributes(attrs),
             issuanceMode: "AUTO_ISSUE",
             tag: tag || "default",
-            supportRevocation: supportRevocation,
+            supportRevocation: false,
             revocationRegistrySize: 1000,
           });
           credDefId =
@@ -403,6 +478,69 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         credDefId ||
         schemaId
       ) {
+        if (schemaId && credDefId) {
+          try {
+            const mapKey = "ssi_schema_to_cred_def_map";
+            const map = JSON.parse(localStorage.getItem(mapKey) || "{}");
+            map[schemaId] = credDefId;
+            map[credDefId] = schemaId;
+            map[`name_${name.toLowerCase()}`] = credDefId;
+            localStorage.setItem(mapKey, JSON.stringify(map));
+          } catch {}
+        }
+
+        if (currentIssuerDidRaw) {
+          if (schemaId) {
+            try {
+              const key = `ssi_authored_schemas_${currentIssuerDidRaw}`;
+              const list = JSON.parse(localStorage.getItem(key) || "[]");
+              if (!list.includes(schemaId)) {
+                list.push(schemaId);
+                localStorage.setItem(key, JSON.stringify(list));
+              }
+            } catch {}
+          }
+          if (credDefId) {
+            try {
+              const key = `ssi_authored_cred_defs_${currentIssuerDidRaw}`;
+              const list = JSON.parse(localStorage.getItem(key) || "[]");
+              if (!list.includes(credDefId)) {
+                list.push(credDefId);
+                localStorage.setItem(key, JSON.stringify(list));
+              }
+            } catch {}
+          }
+        }
+
+        // Optimistically update local schemas & credDefs
+        const newSchemaObj = {
+          id: schemaId,
+          schema_id: schemaId,
+          name: name,
+          version: version,
+          attributes: attrs,
+          credentialDefinitionId: credDefId,
+          credDefId: credDefId,
+          cred_def_id: credDefId,
+          credDefTag: tag || "default",
+          status: "active",
+          isAuthoredByMe: true,
+        };
+        if (credDefId) {
+          const newCredDefObj = {
+            id: credDefId,
+            cred_def_id: credDefId,
+            credentialDefinitionId: credDefId,
+            schemaId: schemaId,
+            schemaName: name,
+            tag: tag || "default",
+            attributes: attrs,
+            isAuthoredByMe: true,
+          };
+          setCredDefs((prev) => [newCredDefObj, ...(Array.isArray(prev) ? prev.filter((d) => d.id !== credDefId) : [])]);
+        }
+        setSchemas((prev) => [newSchemaObj, ...(Array.isArray(prev) ? prev.filter((s) => s.id !== schemaId) : [])]);
+
         message.success(`Schema '${name}' & Credential Definition registered simultaneously on ledger!`);
         setIsSchemaModalOpen(false);
         setSchemaCreationStep(0);
@@ -437,7 +575,35 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         supportRevocation: false,
         revocationRegistrySize: 1000,
       });
-      if (res?.success) {
+      const credDefId =
+        res?.credential_definition_id ||
+        res?.data?.credential_definition_id ||
+        res?.cred_def_id ||
+        res?.data?.cred_def_id ||
+        res?.id ||
+        res?.data?.id;
+
+      if (res?.success || credDefId) {
+        if (credDefId) {
+          try {
+            const map = JSON.parse(localStorage.getItem("ssi_schema_to_cred_def_map") || "{}");
+            map[schemaRecord.id] = credDefId;
+            map[credDefId] = schemaRecord.id;
+            if (schemaRecord.name) map[`name_${schemaRecord.name.toLowerCase()}`] = credDefId;
+            localStorage.setItem("ssi_schema_to_cred_def_map", JSON.stringify(map));
+          } catch {}
+
+          if (currentIssuerDidRaw) {
+            try {
+              const key = `ssi_authored_cred_defs_${currentIssuerDidRaw}`;
+              const list = JSON.parse(localStorage.getItem(key) || "[]");
+              if (!list.includes(credDefId)) {
+                list.push(credDefId);
+                localStorage.setItem(key, JSON.stringify(list));
+              }
+            } catch {}
+          }
+        }
         message.success(`Credential Definition registered on ledger for '${schemaRecord.name}'!`);
         await loadData();
       } else {
@@ -591,9 +757,10 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
       // 1. Resolve true AnonCreds Credential Definition ID
       const selectedDef =
+        myCredDefs.find((d) => d.id === values.credentialDefinitionId || d.cred_def_id === values.credentialDefinitionId) ||
         credDefs.find((d) => d.id === values.credentialDefinitionId || d.cred_def_id === values.credentialDefinitionId) ||
         selectedCredDefForIssue ||
-        credDefs[0];
+        myCredDefs[0];
 
       let effectiveCredDefId = selectedDef?.cred_def_id || selectedDef?.id || values.credentialDefinitionId;
 
@@ -618,8 +785,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         user?.rawDid ||
         user?.did ||
         parts[0] ||
-        "KkFmaEgH6pkHJGnyMtpBm2"
-      ).replace(/^did:sov:/, "");
+        ""
+      ).replace(/^did:sov:/, "").trim();
 
       if (!effectiveCredDefId || !effectiveCredDefId.includes(":3:CL:")) {
         if (seqNo) {
@@ -1231,28 +1398,35 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
       dataIndex: "credentialDefinitionId",
       key: "credentialDefinitionId",
       render: (val, record) => {
-        const credDefId =
+        let schemaToCredDefMap = {};
+        try {
+          schemaToCredDefMap = JSON.parse(localStorage.getItem("ssi_schema_to_cred_def_map") || "{}");
+        } catch {}
+
+        const myMatching = myCredDefs.find(
+          (cd) =>
+            cd.schemaId === record.id ||
+            cd.schema_id === record.id ||
+            schemaToCredDefMap[record.id] === cd.id ||
+            schemaToCredDefMap[cd.id] === record.id ||
+            (record.seqNo && String(cd.seqNo) === String(record.seqNo)) ||
+            (cd.id && record.seqNo && cd.id.includes(`:${record.seqNo}:`)) ||
+            (record.name && cd.schemaName && cd.schemaName.toLowerCase() === record.name.toLowerCase()) ||
+            (record.attributes && cd.attributes && record.attributes.length > 0 && cd.attributes.length > 0 && record.attributes.every((a) => cd.attributes.includes(a)))
+        );
+
+        const cdId =
           val ||
           record.credentialDefinitionId ||
           record.credDefId ||
-          record.cred_def_id;
+          record.cred_def_id ||
+          schemaToCredDefMap[record.id] ||
+          schemaToCredDefMap[record.schema_id] ||
+          (record.name ? schemaToCredDefMap[`name_${record.name.toLowerCase()}`] : null) ||
+          myMatching?.credentialDefinitionId ||
+          myMatching?.id ||
+          myMatching?.cred_def_id;
 
-        const matching =
-          credDefId
-            ? credDefs.find((cd) => cd.id === credDefId || cd.cred_def_id === credDefId) || { id: credDefId, credentialDefinitionId: credDefId }
-            : credDefs.find(
-              (cd) =>
-                cd.schemaId === record.id ||
-                cd.schema_id === record.id ||
-                (record.seqNo && String(cd.seqNo) === String(record.seqNo)) ||
-                (cd.id && record.seqNo && cd.id.includes(`:${record.seqNo}:`)) ||
-                (cd.seqNo && record.id && record.id.includes(`:${cd.seqNo}:`)) ||
-                (record.name && cd.schemaName && cd.schemaName.toLowerCase() === record.name.toLowerCase()) ||
-                (record.name && cd.tag && (cd.tag.toLowerCase() === record.name.toLowerCase() || record.name.toLowerCase().includes(cd.tag.toLowerCase()) || cd.tag.toLowerCase().includes(record.name.toLowerCase()))) ||
-                (record.attributes && cd.attributes && record.attributes.length > 0 && cd.attributes.length > 0 && record.attributes.every((a) => cd.attributes.includes(a)))
-            );
-
-        const cdId = matching?.credentialDefinitionId || matching?.id || matching?.cred_def_id || credDefId;
         if (cdId) {
           return (
             <Tooltip title={cdId}>
@@ -1286,25 +1460,36 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
       title: "Action",
       key: "action",
       render: (_, record) => {
-        const credDefId =
+        let schemaToCredDefMap = {};
+        try {
+          schemaToCredDefMap = JSON.parse(localStorage.getItem("ssi_schema_to_cred_def_map") || "{}");
+        } catch {}
+
+        const myMatching = myCredDefs.find(
+          (cd) =>
+            cd.schemaId === record.id ||
+            cd.schema_id === record.id ||
+            schemaToCredDefMap[record.id] === cd.id ||
+            schemaToCredDefMap[cd.id] === record.id ||
+            (record.seqNo && String(cd.seqNo) === String(record.seqNo)) ||
+            (cd.id && record.seqNo && cd.id.includes(`:${record.seqNo}:`)) ||
+            (record.name && cd.schemaName && cd.schemaName.toLowerCase() === record.name.toLowerCase()) ||
+            (record.attributes && cd.attributes && record.attributes.length > 0 && cd.attributes.length > 0 && record.attributes.every((a) => cd.attributes.includes(a)))
+        );
+
+        const cdId =
           record.credentialDefinitionId ||
           record.credDefId ||
-          record.cred_def_id;
+          record.cred_def_id ||
+          schemaToCredDefMap[record.id] ||
+          schemaToCredDefMap[record.schema_id] ||
+          (record.name ? schemaToCredDefMap[`name_${record.name.toLowerCase()}`] : null) ||
+          myMatching?.credentialDefinitionId ||
+          myMatching?.id ||
+          myMatching?.cred_def_id;
 
-        const matching =
-          credDefId
-            ? credDefs.find((cd) => cd.id === credDefId || cd.cred_def_id === credDefId) || { id: credDefId }
-            : credDefs.find(
-              (cd) =>
-                cd.schemaId === record.id ||
-                cd.schema_id === record.id ||
-                (record.seqNo && String(cd.seqNo) === String(record.seqNo)) ||
-                (cd.id && record.seqNo && cd.id.includes(`:${record.seqNo}:`)) ||
-                (cd.seqNo && record.id && record.id.includes(`:${cd.seqNo}:`)) ||
-                (record.name && cd.schemaName && cd.schemaName.toLowerCase() === record.name.toLowerCase()) ||
-                (record.name && cd.tag && (cd.tag.toLowerCase() === record.name.toLowerCase() || record.name.toLowerCase().includes(cd.tag.toLowerCase()) || cd.tag.toLowerCase().includes(record.name.toLowerCase()))) ||
-                (record.attributes && cd.attributes && record.attributes.length > 0 && cd.attributes.length > 0 && record.attributes.every((a) => cd.attributes.includes(a)))
-            );
+        const hasCredDef = Boolean(cdId);
+
         return (
           <Space>
             <Button size="small" icon={<EyeOutlined />} onClick={() => setSelectedSchemaForView(record)}>
@@ -1313,7 +1498,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
             <Button size="small" icon={<FileTextOutlined />} onClick={() => setSelectedIntakeSchema(record)}>
               Intake Form
             </Button>
-            {!matching && !credDefId && (
+            {!hasCredDef && (
               <Button
                 size="small"
                 type="primary"
@@ -1423,11 +1608,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
               />
               <StatCard
                 title="ACTIVE SCHEMAS"
-                value={
-                  dashboardStats?.activeSchemas ??
-                  dashboardStats?.active_schemas ??
-                  schemas.length
-                }
+                value={myAuthoredSchemas.length}
                 label="Credential Templates"
                 accent={{
                   color: "#2563EB",
@@ -1700,15 +1881,45 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                 Create New Schema
               </Button>
             </div>
-            <Table
-              dataSource={schemas}
-              columns={schemaColumns}
-              rowKey="id"
-              loading={loading}
-              pagination={false}
-              className="issuance-table"
-              scroll={{ x: 900 }}
-            />
+
+            {myAuthoredSchemas.length === 0 ? (
+              <div style={{
+                textAlign: "center",
+                padding: "48px 24px",
+                background: "#f8fafc",
+                borderRadius: 12,
+                border: "1px dashed #cbd5e1",
+                margin: "12px 0 20px",
+              }}>
+                <SafetyCertificateOutlined style={{ fontSize: 48, color: "#94a3b8", marginBottom: 14 }} />
+                <h3 style={{ fontSize: 17, fontWeight: 700, color: "#1e293b", marginBottom: 6 }}>
+                  No Authored Schemas Yet
+                </h3>
+                <p style={{ color: "#64748b", maxWidth: 520, margin: "0 auto 20px", fontSize: 13.5, lineHeight: 1.6 }}>
+                  You have not published any credential schemas to the ledger under your Issuer DID yet.
+                  Click below to create and register your first credential schema template on the ledger.
+                </p>
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={handleOpenCreateSchemaModal}
+                  size="middle"
+                  style={{ background: "#2563EB", borderColor: "#2563EB", fontWeight: 600, borderRadius: 8 }}
+                >
+                  Create Your First Schema
+                </Button>
+              </div>
+            ) : (
+              <Table
+                dataSource={myAuthoredSchemas}
+                columns={schemaColumns}
+                rowKey="id"
+                loading={loading}
+                pagination={false}
+                className="issuance-table"
+                scroll={{ x: 900 }}
+              />
+            )}
           </div>
         )}
 
@@ -1894,6 +2105,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isIssueModalOpen}
           onCancel={() => setIsIssueModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           width={650}
           destroyOnHidden
@@ -1932,12 +2145,35 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
             />
           )}
 
+          {myCredDefs.length === 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message="No Credential Definitions Found"
+              description={
+                <span>
+                  You need to create a Credential Definition before you can issue credentials.{" "}
+                  <a
+                    onClick={() => {
+                      setIsIssueModalOpen(false);
+                      handleOpenCreateSchemaModal();
+                    }}
+                    style={{ fontWeight: 600, textDecoration: "underline", color: "#2563eb" }}
+                  >
+                    Create Schema & Cred Def now
+                  </a>
+                </span>
+              }
+              style={{ marginBottom: 16 }}
+            />
+          )}
+
           <Form
             form={issueForm}
             layout="vertical"
             onFinish={handleIssueCredential}
             initialValues={{
-              credentialDefinitionId: selectedCredDefForIssue?.id || credDefs[0]?.id || "",
+              credentialDefinitionId: selectedCredDefForIssue?.id || myCredDefs[0]?.id || "",
               holderDid: connections[0]?.connection_id || connections[0]?.their_did || "",
             }}
             style={{ marginTop: 16 }}
@@ -1947,8 +2183,12 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
               label="Select Credential Schema / Template"
               rules={[{ required: true, message: "Please select a credential template" }]}
             >
-              <Select onChange={handleCredDefChange} placeholder="Select Credential Template">
-                {credDefs.map((def) => {
+              <Select
+                onChange={handleCredDefChange}
+                placeholder={myCredDefs.length === 0 ? "No active credential definitions available" : "Select Credential Template"}
+                disabled={myCredDefs.length === 0}
+              >
+                {myCredDefs.map((def) => {
                   const displayName =
                     def.schemaName && def.schemaName !== "Credential Template"
                       ? def.schemaName
@@ -2017,7 +2257,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
             </div>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
-              <Button onClick={() => setIsIssueModalOpen(false)}>Cancel</Button>
+              <Button onClick={() => setIsIssueModalOpen(false)}>Close</Button>
               <Button
                 type="primary"
                 htmlType="submit"
@@ -2053,6 +2293,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isSchemaModalOpen}
           onCancel={handleCloseCreateSchemaModal}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           width={720}
           centered
@@ -2128,9 +2370,9 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                     name="supportRevocation"
                     label="Revocation Support"
                     valuePropName="checked"
-                    initialValue={true}
+                    initialValue={false}
                   >
-                    <Switch checkedChildren="Enabled" unCheckedChildren="Disabled" defaultChecked />
+                    <Switch checkedChildren="Enabled" unCheckedChildren="Disabled" />
                   </Form.Item>
                 </div>
 
@@ -2239,8 +2481,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                       <div className="schema-info-item">
                         <span className="schema-info-label">Revocation Support</span>
                         <span className="schema-info-value">
-                          <Tag color={schemaPreviewData?.supportRevocation !== false ? "green" : "orange"} style={{ borderRadius: 6, fontWeight: 600, fontSize: 12 }}>
-                            {schemaPreviewData?.supportRevocation !== false ? "Enabled (Accumulator)" : "Disabled"}
+                          <Tag color={schemaPreviewData?.supportRevocation ? "green" : "default"} style={{ borderRadius: 6, fontWeight: 600, fontSize: 12 }}>
+                            {schemaPreviewData?.supportRevocation ? "Enabled (Accumulator)" : "Disabled"}
                           </Tag>
                         </span>
                       </div>
@@ -2339,6 +2581,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isCredDefModalOpen}
           onCancel={() => setIsCredDefModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           destroyOnHidden
         >
@@ -2372,7 +2616,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
             </Form.Item>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}>
-              <Button onClick={() => setIsCredDefModalOpen(false)}>Cancel</Button>
+              <Button onClick={() => setIsCredDefModalOpen(false)}>Close</Button>
               <Button type="primary" htmlType="submit">
                 Generate Public Key & Definition
               </Button>
@@ -2392,6 +2636,9 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           onCancel={() => setIsRevokeModalOpen(false)}
           onOk={handleConfirmRevoke}
           okText="Confirm Revocation"
+          cancelText="Close"
+          maskClosable={true}
+          keyboard={true}
           okButtonProps={{ danger: true }}
           destroyOnHidden
         >
@@ -2412,6 +2659,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
         {/* Connection Manager Modal */}
         <ConnectionModal
+          open={isConnectionModalOpen}
           visible={isConnectionModalOpen}
           onClose={() => {
             setIsConnectionModalOpen(false);
@@ -2425,7 +2673,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
         {/* View Template Modal */}
         <ViewTemplateModal
-          visible={!!selectedSchemaForView}
+          open={Boolean(selectedSchemaForView)}
+          visible={Boolean(selectedSchemaForView)}
           onClose={() => setSelectedSchemaForView(null)}
           schema={selectedSchemaForView}
           credDef={
@@ -2452,7 +2701,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
         {/* View Credential Modal */}
         <CredentialDetailsModal
-          visible={!!selectedCredentialForView}
+          open={Boolean(selectedCredentialForView)}
+          visible={Boolean(selectedCredentialForView)}
           onClose={() => setSelectedCredentialForView(null)}
           credential={selectedCredentialForView}
         />
@@ -2462,8 +2712,11 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           title="Issuer Decentralized Identifier QR"
           open={isQRModalOpen}
           onCancel={() => setIsQRModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
+          destroyOnHidden
           footer={[
-            <Button key="close" onClick={() => setIsQRModalOpen(false)}>
+            <Button key="close" htmlType="button" onClick={() => setIsQRModalOpen(false)}>
               Close
             </Button>,
           ]}
@@ -2495,6 +2748,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
         {/* Phase 6 Enhancements: Batch Issuance, Revocation Management & Intake Preview */}
         <BatchIssueModal
+          open={isBatchModalOpen}
           visible={isBatchModalOpen}
           onClose={() => setIsBatchModalOpen(false)}
           credDefs={credDefs}
@@ -2503,13 +2757,15 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
         />
 
         <RevocationManagementModal
+          open={isRevocationModalOpen}
           visible={isRevocationModalOpen}
           onClose={() => setIsRevocationModalOpen(false)}
           credDefs={credDefs}
         />
 
         <IntakePreviewModal
-          visible={!!selectedIntakeSchema}
+          open={Boolean(selectedIntakeSchema)}
+          visible={Boolean(selectedIntakeSchema)}
           onClose={() => setSelectedIntakeSchema(null)}
           schema={selectedIntakeSchema}
         />

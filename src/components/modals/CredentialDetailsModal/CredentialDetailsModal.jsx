@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Modal, Descriptions, Tag, Button, Space, Typography, Table, Switch, Card, Alert } from "antd";
 import {
   SafetyCertificateOutlined,
@@ -10,8 +10,25 @@ import {
 
 const { Text } = Typography;
 
-export default function CredentialDetailsModal({ visible, onClose, credential }) {
+export default function CredentialDetailsModal({ open, visible, onClose, credential }) {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [showJson, setShowJson] = useState(false);
+
+  useEffect(() => {
+    setInternalOpen(isControlledOpen);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   if (!credential) return null;
 
@@ -141,11 +158,14 @@ export default function CredentialDetailsModal({ visible, onClose, credential })
           <span>Verifiable Credential Claims & Inspection</span>
         </div>
       }
-      open={visible}
-      onCancel={onClose}
+      open={Boolean(internalOpen && isControlledOpen)}
+      onCancel={handleClose}
+      onOk={handleClose}
+      maskClosable={true}
+      keyboard={true}
       width={720}
       footer={[
-        <Button key="close" onClick={onClose} style={{ borderRadius: 8 }}>
+        <Button key="close" htmlType="button" onClick={handleClose} style={{ borderRadius: 8 }}>
           Close
         </Button>,
       ]}

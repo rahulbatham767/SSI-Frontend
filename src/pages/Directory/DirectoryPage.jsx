@@ -244,10 +244,21 @@ export const DirectoryPage = () => {
           title={`Credential Schemas: ${selectedIssuer?.name || "Issuer"}`}
           open={schemasModalVisible}
           onCancel={() => setSchemasModalVisible(false)}
+          maskClosable={true}
+          keyboard={true}
+          destroyOnHidden
           width={640}
           style={{ maxWidth: "95vw" }}
           footer={[
-            <Button key="close" onClick={() => setSchemasModalVisible(false)}>
+            <Button
+              key="close"
+              htmlType="button"
+              onClick={(e) => {
+                e?.stopPropagation?.();
+                e?.preventDefault?.();
+                setSchemasModalVisible(false);
+              }}
+            >
               Close
             </Button>,
             <Button

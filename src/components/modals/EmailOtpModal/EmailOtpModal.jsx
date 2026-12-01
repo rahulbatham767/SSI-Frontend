@@ -129,6 +129,8 @@ export default function EmailOtpModal({
     <Modal
       open={open}
       onCancel={onClose}
+      maskClosable={true}
+      keyboard={true}
       footer={null}
       width={460}
       centered

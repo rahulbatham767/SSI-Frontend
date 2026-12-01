@@ -19,13 +19,13 @@ export const verifierApi = {
     return res.data;
   },
 
-  async requestProof(payload) {
-    const res = await apiClient.post(ENDPOINTS.VERIFIER.REQUEST_PROOF, payload);
+  async requestProof(payload, params = {}) {
+    const res = await apiClient.post(ENDPOINTS.VERIFIER.REQUEST_PROOF, payload, { params });
     return res.data;
   },
 
-  async createProofRequest(payload) {
-    return this.requestProof(payload);
+  async createProofRequest(payload, params = {}) {
+    return this.requestProof(payload, params);
   },
 
   async getVerifications() {
@@ -130,8 +130,8 @@ export const verifierApi = {
     return res.data;
   },
 
-  async requestProofFromTemplate(id, payload = {}) {
-    const res = await apiClient.post(ENDPOINTS.VERIFIER.PROOF_TEMPLATE_REQUEST(id), payload);
+  async requestProofFromTemplate(id, payload = {}, params = {}) {
+    const res = await apiClient.post(ENDPOINTS.VERIFIER.PROOF_TEMPLATE_REQUEST(id), payload, { params });
     return res.data;
   },
 

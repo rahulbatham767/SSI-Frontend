@@ -334,12 +334,39 @@ export const issuerService = {
           ? rawData.schema_ids
           : [];
 
+      const storedUser = localStorage.getItem("user");
+      let currentIssuerDid = null;
+      if (storedUser) {
+        try {
+          const u = JSON.parse(storedUser);
+          currentIssuerDid = (u.rawDid || u.did || "").replace(/^did:sov:/, "").trim();
+        } catch {
+          // ignore
+        }
+      }
+      let authoredCache = [];
+      if (currentIssuerDid) {
+        try {
+          authoredCache = JSON.parse(localStorage.getItem(`ssi_authored_schemas_${currentIssuerDid}`) || "[]");
+        } catch {
+          authoredCache = [];
+        }
+      }
+
       // Fetch schema details for full attribute list and seqNo
       const normalized = await Promise.all(
         rawList.map(async (s, idx) => {
           const schemaId = typeof s === "string" ? s : s.schema_id || s.schemaId || s.id || `schema-${idx + 1}`;
           const parts = schemaId.includes(":") ? schemaId.split(":") : [];
           const parsedIssuerDid = parts.length >= 4 ? parts[0] : null;
+          const authorDid = (s?.issuerDid || s?.issuer_did || s?.author_did || parsedIssuerDid || "").replace(/^did:sov:/, "").trim();
+          const isAuthoredByMe = Boolean(
+            currentIssuerDid && (
+              authorDid === currentIssuerDid ||
+              (schemaId && schemaId.startsWith(`${currentIssuerDid}:`)) ||
+              authoredCache.includes(schemaId)
+            )
+          );
           let name = (typeof s === "object" ? (s.schemaName || s.schema_name || s.name) : null) || (parts[2] || schemaId);
           let version = (typeof s === "object" ? (s.schemaVersion || s.schema_version || s.version) : null) || (parts[3] || "1.0");
           let attributes = Array.isArray(s?.attributes) && s.attributes.length > 0
@@ -373,7 +400,9 @@ export const issuerService = {
             schema_id: schemaId,
             schemaId,
             seqNo,
-            issuerDid: s?.issuerDid || s?.issuer_did || parsedIssuerDid,
+            issuerDid: authorDid || parsedIssuerDid,
+            authorDid: authorDid || parsedIssuerDid,
+            isAuthoredByMe,
             name,
             version,
             attributes,
@@ -396,31 +425,31 @@ export const issuerService = {
     const version = schemaData.version || schemaData.schemaVersion || schemaData.schema_version || "1.0";
     const tag = schemaData.tag || "default";
     const attrs = Array.isArray(schemaData.attributes) ? schemaData.attributes : [];
-    const supportRev = Boolean(schemaData.supportRevocation || schemaData.support_revocation);
+    const supportRev = Boolean(schemaData.supportRevocation || schemaData.support_revocation || false);
 
+    // Combined Schema & Credential Definition creation: POST /api/v1/issuer/credential-definitions
     const payload = {
       schemaName: name,
-      schema_name: name,
       schemaVersion: version,
-      schema_version: version,
       attributes: attrs,
       requiredHolderAttributes:
         Array.isArray(schemaData.requiredHolderAttributes) && schemaData.requiredHolderAttributes.length > 0
           ? schemaData.requiredHolderAttributes
           : buildRequiredHolderAttributes(attrs),
       issuanceMode: schemaData.issuanceMode || "AUTO_ISSUE",
-      tag,
+      tag: tag || "default",
       support_revocation: supportRev,
-      supportRevocation: supportRev,
     };
-    // Combined Schema & Credential Definition creation: POST /api/v1/issuer/credential-definitions
+
     const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, payload);
     let result = res.data;
     const credDefId =
       result?.credential_definition_id ||
       result?.data?.credential_definition_id ||
       result?.cred_def_id ||
-      result?.data?.cred_def_id;
+      result?.data?.cred_def_id ||
+      result?.credentialDefinitionId ||
+      result?.data?.credentialDefinitionId;
     const schemaId =
       result?.schema_id ||
       result?.data?.schema_id ||
@@ -432,16 +461,14 @@ export const issuerService = {
         const cdRes = await issuerApi.createCredDef({
           schema_id: schemaId,
           schemaId: schemaId,
-          schema_name: name,
           schemaName: name,
-          schema_version: version,
           schemaVersion: version,
           attributes: attrs,
           requiredHolderAttributes: payload.requiredHolderAttributes,
           issuanceMode: "AUTO_ISSUE",
-          tag,
-          support_revocation: supportRev,
-          supportRevocation: supportRev,
+          tag: tag || "default",
+          support_revocation: false,
+          supportRevocation: false,
           revocation_registry_size: 1000,
           revocationRegistrySize: 1000,
         });
@@ -452,7 +479,71 @@ export const issuerService = {
         console.warn("Auto-publish cred def fallback in createSchema:", err?.message || err);
       }
     }
-    return result;
+
+    const finalSchemaId = result?.schema_id || result?.data?.schema_id || result?.id || result?.data?.id || schemaId;
+    const finalCredDefId =
+      result?.credential_definition_id ||
+      result?.data?.credential_definition_id ||
+      result?.cred_def_id ||
+      result?.data?.cred_def_id ||
+      result?.credentialDefinitionId ||
+      result?.data?.credentialDefinitionId ||
+      credDefId;
+
+    // Persist authored schema and cred def to local cache for current issuer DID
+    try {
+      const storedUser = localStorage.getItem("user");
+      let activeDid = "";
+      if (storedUser) {
+        const u = JSON.parse(storedUser);
+        activeDid = (u.rawDid || u.did || "").replace(/^did:sov:/, "").trim();
+      }
+      if (activeDid && finalSchemaId) {
+        const key = `ssi_authored_schemas_${activeDid}`;
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!existing.includes(finalSchemaId)) {
+          existing.push(finalSchemaId);
+          localStorage.setItem(key, JSON.stringify(existing));
+        }
+      }
+      if (activeDid && finalCredDefId) {
+        const key = `ssi_authored_cred_defs_${activeDid}`;
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!existing.includes(finalCredDefId)) {
+          existing.push(finalCredDefId);
+          localStorage.setItem(key, JSON.stringify(existing));
+        }
+      }
+      // Persistent 1:1 Schema <-> Cred Def mapping
+      if (finalSchemaId && finalCredDefId) {
+        const mapKey = "ssi_schema_to_cred_def_map";
+        const map = JSON.parse(localStorage.getItem(mapKey) || "{}");
+        map[finalSchemaId] = finalCredDefId;
+        map[finalCredDefId] = finalSchemaId;
+        if (name) map[`name_${name.toLowerCase()}`] = finalCredDefId;
+        localStorage.setItem(mapKey, JSON.stringify(map));
+      }
+    } catch {
+      // ignore caching errors
+    }
+
+    return {
+      success: true,
+      ...result,
+      credential_definition_id: finalCredDefId,
+      credentialDefinitionId: finalCredDefId,
+      cred_def_id: finalCredDefId,
+      schema_id: finalSchemaId,
+      schemaId: finalSchemaId,
+      data: {
+        ...(result?.data || {}),
+        credential_definition_id: finalCredDefId,
+        credentialDefinitionId: finalCredDefId,
+        cred_def_id: finalCredDefId,
+        schema_id: finalSchemaId,
+        schemaId: finalSchemaId,
+      },
+    };
   },
 
   getCredentialDefinitions: async () => {
@@ -500,15 +591,23 @@ export const issuerService = {
       }
 
       const storedUser = localStorage.getItem("user");
-      let storedIssuerDid = "KkFmaEgH6pkHJGnyMtpBm2";
+      let storedIssuerDid = "";
       if (storedUser) {
         try {
           const u = JSON.parse(storedUser);
           if (u.rawDid || u.did) {
-            storedIssuerDid = String(u.rawDid || u.did).replace(/^did:sov:/, "");
+            storedIssuerDid = String(u.rawDid || u.did).replace(/^did:sov:/, "").trim();
           }
         } catch {
           // ignore
+        }
+      }
+      let authoredCredDefCache = [];
+      if (storedIssuerDid) {
+        try {
+          authoredCredDefCache = JSON.parse(localStorage.getItem(`ssi_authored_cred_defs_${storedIssuerDid}`) || "[]");
+        } catch {
+          authoredCredDefCache = [];
         }
       }
 
@@ -523,6 +622,15 @@ export const issuerService = {
               d.id;
 
           const parts = String(credDefId || "").split(":");
+          const authorDid = parts.length >= 4 ? parts[0] : (d?.issuerDid || d?.author_did || "");
+          const isAuthoredByMe = Boolean(
+            storedIssuerDid && (
+              authorDid === storedIssuerDid ||
+              (credDefId && credDefId.startsWith(`${storedIssuerDid}:`)) ||
+              authoredCredDefCache.includes(credDefId)
+            )
+          );
+
           const seqNo =
             typeof d === "object" && d.seqNo
               ? d.seqNo
@@ -574,9 +682,9 @@ export const issuerService = {
             }
           }
 
-          // Ensure credDefId is never a dummy string
+          // Ensure credDefId has format
           if (!credDefId || !credDefId.includes(":3:CL:")) {
-            if (seqNo) {
+            if (seqNo && storedIssuerDid) {
               credDefId = `${storedIssuerDid}:3:CL:${seqNo}:${tag}`;
             }
           }
@@ -585,6 +693,9 @@ export const issuerService = {
             id: credDefId,
             cred_def_id: credDefId,
             credentialDefinitionId: credDefId,
+            authorDid,
+            issuerDid: authorDid,
+            isAuthoredByMe,
             schemaId,
             seqNo,
             tag,
@@ -895,6 +1006,31 @@ export const issuerService = {
       revocationRegistrySize: revSize,
     };
     const res = await issuerApi.createCredDef(payload);
+    try {
+      const storedUser = localStorage.getItem("user");
+      let activeDid = "";
+      if (storedUser) {
+        const u = JSON.parse(storedUser);
+        activeDid = (u.rawDid || u.did || "").replace(/^did:sov:/, "").trim();
+      }
+      const cId = res?.credential_definition_id || res?.data?.credential_definition_id || res?.cred_def_id || res?.data?.cred_def_id || res?.id || res?.data?.id;
+      if (activeDid && cId) {
+        const key = `ssi_authored_cred_defs_${activeDid}`;
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!existing.includes(cId)) {
+          existing.push(cId);
+          localStorage.setItem(key, JSON.stringify(existing));
+        }
+      }
+      if (sId && cId) {
+        const mapKey = "ssi_schema_to_cred_def_map";
+        const map = JSON.parse(localStorage.getItem(mapKey) || "{}");
+        map[sId] = cId;
+        map[cId] = sId;
+        if (sName) map[`name_${sName.toLowerCase()}`] = cId;
+        localStorage.setItem(mapKey, JSON.stringify(map));
+      }
+    } catch {}
     return res;
   },
 
@@ -911,18 +1047,15 @@ export const issuerService = {
 
     const fullPayload = {
       schemaName: name,
-      schema_name: name,
       schemaVersion: version,
-      schema_version: version,
       attributes: attrs,
       requiredHolderAttributes:
         Array.isArray(payload.requiredHolderAttributes) && payload.requiredHolderAttributes.length > 0
           ? payload.requiredHolderAttributes
           : buildRequiredHolderAttributes(attrs),
       issuanceMode: payload.issuanceMode || "AUTO_ISSUE",
-      tag,
+      tag: tag || "default",
       support_revocation: supportRev,
-      supportRevocation: supportRev,
     };
     const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, fullPayload);
     let result = res.data;
@@ -930,7 +1063,9 @@ export const issuerService = {
       result?.credential_definition_id ||
       result?.data?.credential_definition_id ||
       result?.cred_def_id ||
-      result?.data?.cred_def_id;
+      result?.data?.cred_def_id ||
+      result?.credentialDefinitionId ||
+      result?.data?.credentialDefinitionId;
     const schemaId =
       result?.schema_id ||
       result?.data?.schema_id ||
@@ -942,16 +1077,14 @@ export const issuerService = {
         const cdRes = await issuerApi.createCredDef({
           schema_id: schemaId,
           schemaId: schemaId,
-          schema_name: name,
           schemaName: name,
-          schema_version: version,
           schemaVersion: version,
           attributes: attrs,
           requiredHolderAttributes: fullPayload.requiredHolderAttributes,
           issuanceMode: "AUTO_ISSUE",
-          tag,
-          support_revocation: supportRev,
-          supportRevocation: supportRev,
+          tag: tag || "default",
+          support_revocation: false,
+          supportRevocation: false,
           revocation_registry_size: 1000,
           revocationRegistrySize: 1000,
         });
@@ -962,7 +1095,68 @@ export const issuerService = {
         console.warn("Auto-publish cred def fallback in createSchemaAndCredDef:", err?.message || err);
       }
     }
-    return result;
+
+    const finalSchemaId = result?.schema_id || result?.data?.schema_id || result?.id || result?.data?.id || schemaId;
+    const finalCredDefId =
+      result?.credential_definition_id ||
+      result?.data?.credential_definition_id ||
+      result?.cred_def_id ||
+      result?.data?.cred_def_id ||
+      result?.credentialDefinitionId ||
+      result?.data?.credentialDefinitionId ||
+      credDefId;
+
+    try {
+      const storedUser = localStorage.getItem("user");
+      let activeDid = "";
+      if (storedUser) {
+        const u = JSON.parse(storedUser);
+        activeDid = (u.rawDid || u.did || "").replace(/^did:sov:/, "").trim();
+      }
+      if (activeDid && finalSchemaId) {
+        const key = `ssi_authored_schemas_${activeDid}`;
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!existing.includes(finalSchemaId)) {
+          existing.push(finalSchemaId);
+          localStorage.setItem(key, JSON.stringify(existing));
+        }
+      }
+      if (activeDid && finalCredDefId) {
+        const key = `ssi_authored_cred_defs_${activeDid}`;
+        const existing = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!existing.includes(finalCredDefId)) {
+          existing.push(finalCredDefId);
+          localStorage.setItem(key, JSON.stringify(existing));
+        }
+      }
+      // Persistent 1:1 Schema <-> Cred Def mapping
+      if (finalSchemaId && finalCredDefId) {
+        const mapKey = "ssi_schema_to_cred_def_map";
+        const map = JSON.parse(localStorage.getItem(mapKey) || "{}");
+        map[finalSchemaId] = finalCredDefId;
+        map[finalCredDefId] = finalSchemaId;
+        if (name) map[`name_${name.toLowerCase()}`] = finalCredDefId;
+        localStorage.setItem(mapKey, JSON.stringify(map));
+      }
+    } catch {}
+
+    return {
+      success: true,
+      ...result,
+      credential_definition_id: finalCredDefId,
+      credentialDefinitionId: finalCredDefId,
+      cred_def_id: finalCredDefId,
+      schema_id: finalSchemaId,
+      schemaId: finalSchemaId,
+      data: {
+        ...(result?.data || {}),
+        credential_definition_id: finalCredDefId,
+        credentialDefinitionId: finalCredDefId,
+        cred_def_id: finalCredDefId,
+        schema_id: finalSchemaId,
+        schemaId: finalSchemaId,
+      },
+    };
   },
 
   issueCredential: async (credentialDefId, holderDidOrConnId, attributes, schemaDetails = {}) => {
@@ -2329,21 +2523,28 @@ export const verifierService = {
     }
   },
 
-  createProofRequest: async (payload) => {
-    return verifierService.requestProof(payload);
+  createProofRequest: async (payload, options = {}) => {
+    return verifierService.requestProof(payload, options);
   },
 
-  requestProof: async (payload) => {
+  requestProof: async (payload, options = {}) => {
     const connId = payload.connection_id || payload.connectionId;
     const name = payload.name || "Credential Verification";
     const version = payload.version || "1.0";
     const comment = payload.comment || "Please share required credential attributes for verification";
-    const schemaId = payload.schema_id || payload.schemaId || "";
-    const credDefId = payload.cred_def_id || payload.credDefId || "";
+    const schemaId = payload.schema_id || payload.schemaId || undefined;
+    const credDefId = payload.cred_def_id || payload.credDefId || undefined;
 
     const restrictions = [];
     if (credDefId) restrictions.push({ cred_def_id: credDefId });
     if (schemaId) restrictions.push({ schema_id: schemaId });
+    if (Array.isArray(payload.restrictions) && payload.restrictions.length > 0) {
+      payload.restrictions.forEach((r) => {
+        if (r && typeof r === "object" && Object.keys(r).length > 0) {
+          restrictions.push(r);
+        }
+      });
+    }
 
     // Build Indy requested_attributes format
     const indyRequestedAttributes = {};
@@ -2391,10 +2592,8 @@ export const verifierService = {
       name,
       version,
       comment,
-      schemaId,
-      schema_id: schemaId,
-      credDefId,
-      cred_def_id: credDefId,
+      ...(schemaId ? { schemaId, schema_id: schemaId } : {}),
+      ...(credDefId ? { credDefId, cred_def_id: credDefId } : {}),
       auto_verify: payload.auto_verify !== undefined ? Boolean(payload.auto_verify) : false,
       auto_remove: false,
       revealedAttributes: attrList,
@@ -2409,7 +2608,9 @@ export const verifierService = {
       proof_request: indyProofRequest,
     };
 
-    const res = await verifierApi.requestProof(reqPayload);
+    const useForce = Boolean(options?.force ?? payload?.force);
+    const params = useForce ? { force: true } : {};
+    const res = await verifierApi.requestProof(reqPayload, params);
     return res;
   },
 
@@ -2709,6 +2910,20 @@ export const adminService = {
           status = "pending";
         }
 
+        const phoneVal =
+          u.phone ||
+          u.contact_phone ||
+          u.contactPhone ||
+          u.phoneNumber ||
+          u.phone_number ||
+          u.mobile ||
+          u.mobileNumber ||
+          u.contactNumber ||
+          u.verificationData?.phone ||
+          u.verificationData?.phoneNumber ||
+          u.profile?.phone ||
+          "";
+
         return {
           ...u,
           id: u.id || u._id || u.userId,
@@ -2717,6 +2932,8 @@ export const adminService = {
           email: u.email || u.username,
           contact_name: u.fullName || u.contact_name || u.username,
           organization: u.organizationName || u.organization || "CDAC Enclave",
+          phone: phoneVal,
+          contact_phone: phoneVal,
           role: u.role || "user",
           registrationStatus: regStatus || (status === "active" ? "APPROVED" : "PENDING"),
           emailVerified: isEmailVerified,
@@ -2806,21 +3023,146 @@ export const adminService = {
           item.verificationData?.email_verified ??
           false
         );
+
+        const cleanUsername = item.username || item.email?.split("@")[0] || "agent";
+        const role = (item.role || "issuer").toLowerCase();
+
+        const fullName =
+          item.fullName ||
+          item.full_name ||
+          (item.first_name ? `${item.first_name} ${item.last_name || ""}`.trim() : "") ||
+          item.contact_name ||
+          "";
+
+        // Role-based network capabilities
+        let capabilities = item.requested_capabilities;
+        if (!capabilities || !Array.isArray(capabilities) || capabilities.length === 0) {
+          if (role === "issuer") {
+            capabilities = [
+              "Ledger Schema Registration",
+              "Credential Definition & Public Key Anchoring",
+              "Verifiable Credential Issuance",
+              "Revocation Registry Hosting",
+              "Aries Sub-Wallet Provisioning",
+            ];
+          } else if (role === "verifier") {
+            capabilities = [
+              "Proof Presentation Request Dispatch",
+              "Zero-Knowledge Proof Verification",
+              "Schema & CredDef Ledger Resolving",
+              "Revocation Witness Auditing",
+              "Aries Sub-Wallet Provisioning",
+            ];
+          } else {
+            capabilities = [
+              "Self-Sovereign Identity DID Ownership",
+              "Encrypted Credential Storage",
+              "Zero-Knowledge Selective Disclosure",
+              "DIDComm Presentation Exchange",
+            ];
+          }
+        }
+
+        // Format region
+        let formattedRegion = "";
+        if (typeof item.region === "object" && item.region !== null) {
+          const parts = [item.region.city, item.region.state, item.region.country].filter(Boolean);
+          formattedRegion = parts.join(", ");
+        } else if (item.regionCity || item.regionState) {
+          const parts = [item.regionCity, item.regionState, item.regionCountry || "India"].filter(Boolean);
+          formattedRegion = parts.join(", ");
+        } else if (typeof item.region === "string") {
+          formattedRegion = item.region;
+        }
+
+        // Comprehensive phone extraction across backend schemas and registration cache
+        const extractPhone = (src) => {
+          if (!src || typeof src !== "object") return "";
+          const list = [
+            src.phone,
+            src.contact_phone,
+            src.contactPhone,
+            src.phoneNumber,
+            src.phone_number,
+            src.mobile,
+            src.mobileNumber,
+            src.mobile_number,
+            src.contactNumber,
+            src.contact_number,
+            src.contact_no,
+            src.tel,
+            src.telephone,
+            src.verificationData?.phone,
+            src.verificationData?.phoneNumber,
+            src.verificationData?.mobile,
+            src.profile?.phone,
+            src.profile?.phoneNumber,
+            src.profile?.mobile,
+            src.user?.phone,
+            src.user?.phoneNumber,
+            src.meta?.phone,
+            src.metadata?.phone,
+          ];
+          for (const v of list) {
+            if (typeof v === "string") {
+              const t = v.trim();
+              if (t && t !== "Not specified" && t !== "N/A" && t !== "null" && t !== "undefined") {
+                return t;
+              }
+            }
+          }
+          return "";
+        };
+
+        let cachedData = {};
+        try {
+          if (typeof window !== "undefined" && window.localStorage) {
+            const cache = JSON.parse(window.localStorage.getItem("ssi_registered_agents_cache") || "{}");
+            cachedData =
+              cache[cleanUsername.toLowerCase()] ||
+              (item.email && cache[item.email.toLowerCase()]) ||
+              (item.userId && cache[item.userId]) ||
+              (item.id && cache[item.id]) ||
+              {};
+          }
+        } catch {}
+
+        const resolvedPhone =
+          extractPhone(item) ||
+          extractPhone(item.raw) ||
+          cachedData.phone ||
+          cachedData.contact_phone ||
+          cachedData.phoneNumber ||
+          "";
+
         return {
+          ...item,
           reservation_id: item.userId || item.id || item.reservation_id,
           userId: item.userId || item.id,
           id: item.id || item.userId,
-          username: item.username,
-          tenant_name: item.organizationName || item.organization || item.username,
-          organization_type: item.organizationType || "Participant Organization",
+          username: cleanUsername,
+          first_name: item.first_name || item.firstName || cachedData.first_name || "",
+          last_name: item.last_name || item.lastName || cachedData.last_name || "",
+          fullName: fullName || cachedData.fullName || "",
+          tenant_name: item.organizationName || item.organization || cachedData.organizationName || cleanUsername,
+          organizationName: item.organizationName || item.organization || cachedData.organizationName || "",
+          organization_type: item.organizationType || item.organization_type || cachedData.organizationType || "Participant Organization",
           domain: item.domain || item.email?.split("@")[1] || "cdac.in",
-          contact_name: item.contact_name || item.fullName || item.username,
-          contact_email: item.email || item.username,
-          contact_phone: item.phone || item.contact_phone || "N/A",
-          requested_role: item.role || "issuer",
-          requested_capabilities: item.requested_capabilities || [
-            `${(item.role || "issuer").toUpperCase()} Operations`,
-          ],
+          contact_name: fullName || item.contact_name || cachedData.fullName || cleanUsername,
+          contact_email: item.email || item.contact_email || item.username,
+          phone: resolvedPhone,
+          contact_phone: resolvedPhone,
+          requested_role: role,
+          requested_capabilities: capabilities,
+          issuerDomain: item.CredentialIssuerDomain || item.credentialIssuerDomain || item.issuerDomain || "",
+          verifierDomain: item.verifierDomain || "",
+          region: formattedRegion || item.region || "Not specified",
+          dob: item.dob || item.dateOfBirth || "",
+          gender: item.gender || "",
+          occupation: item.occupation || "",
+          institution: item.institutionOrOrganization || item.institution || "",
+          skills: Array.isArray(item.skills) ? item.skills : [],
+          wallet_name: item.walletName || `${cleanUsername.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}_subwallet`,
           emailVerified: isEmailVerified,
           verificationMethod: item.verificationMethod || item.verificationData?.verificationMethod || "email",
           state:

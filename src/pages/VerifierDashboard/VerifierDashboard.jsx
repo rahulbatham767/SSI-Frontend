@@ -286,6 +286,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const [hasRestrictions, setHasRestrictions] = useState(false);
   const [restrictionIssuerDid, setRestrictionIssuerDid] = useState("");
   const [manualReviewEnabled, setManualReviewEnabled] = useState(true);
+  const [forceOverrideInFlight, setForceOverrideInFlight] = useState(false);
+  const [inFlightConflict, setInFlightConflict] = useState(null);
   const [submittingRequest, setSubmittingRequest] = useState(false);
 
   const loadData = async (showLoadingSpinner = false) => {
@@ -499,66 +501,36 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     setPredicateVal("18");
     setHasRestrictions(false);
     setRestrictionIssuerDid("");
+    setForceOverrideInFlight(false);
+    setInFlightConflict(null);
     setIsRequestModalOpen(true);
   };
 
-  const handleCreateProofRequest = async (values) => {
-    if (requestedAttributes.length === 0) {
-      message.warning("Please add at least one attribute to reveal");
-      return;
-    }
-    const catalogSchema = catalogSchemas.find(
-      (s) => s.schemaId === selectedCatalogSchemaId
+  const isInFlightProofConflict = (errOrRes) => {
+    if (!errOrRes) return false;
+    const raw = errOrRes?.response?.data || errOrRes;
+    const msg = String(raw?.message || errOrRes?.message || "").toLowerCase();
+    const note = String(raw?.note || errOrRes?.note || "").toLowerCase();
+    return (
+      errOrRes?.status === 409 ||
+      errOrRes?.statusCode === 409 ||
+      msg.includes("in-flight") ||
+      msg.includes("already in flight") ||
+      note.includes("force=true")
     );
-    if (!catalogSchema) {
-      message.error("Please select a credential schema first");
-      return;
-    }
-    if (!catalogSchema.credentialDefinitions?.length) {
-      message.error("No credential definitions found for the selected schema");
-      return;
-    }
+  };
+
+  const dispatchProofRequest = async (payload, force = false) => {
     setSubmittingRequest(true);
+    setInFlightConflict(null);
     try {
-      const predicates =
-        predicateEnabled && predicateAttr.trim()
-          ? [
-              {
-                name: predicateAttr.trim(),
-                p_type: predicateOp,
-                p_value: Number(predicateVal) || 0,
-                label: `${predicateAttr} ${predicateOp} ${predicateVal}`,
-              },
-            ]
-          : [];
-
-      const catalogSchema = catalogSchemas.find(
-        (s) => s.schemaId === selectedCatalogSchemaId
-      );
-
-      const restrictions =
-        hasRestrictions && restrictionIssuerDid.trim()
-          ? [{ issuer_did: restrictionIssuerDid.trim() }]
-          : [];
-
-      const payload = {
-        name: values.requestName || "Custom Proof Request",
-        connectionId: values.connectionId,
-        schemaId: catalogSchema?.schemaId,
-        credDefId: catalogSchema?.credentialDefinitions?.[0]?.credDefId,
-        requestedAttributes: requestedAttributes.map((attr) => ({
-          name: attr.name,
-          label: attr.label || attr.name,
-        })),
-        requestedPredicates: predicates,
-        restrictions,
-        comment: values.comment || "Proof verification requested via Verifier Portal",
-        auto_verify: !manualReviewEnabled,
-      };
-
-      const res = await verifierService.createProofRequest(payload);
+      const res = await verifierService.createProofRequest(payload, { force });
       if (res?.success) {
-        message.success("Proof request dispatched to holder wallet!");
+        message.success(
+          force
+            ? "Proof request force-dispatched to holder wallet!"
+            : "Proof request dispatched to holder wallet!"
+        );
         setIsRequestModalOpen(false);
         requestForm.resetFields();
         setRequestMode("own");
@@ -568,15 +540,87 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         setPredicateEnabled(false);
         setHasRestrictions(false);
         setRestrictionIssuerDid("");
+        setForceOverrideInFlight(false);
+        setInFlightConflict(null);
         await loadData();
+      } else if (isInFlightProofConflict(res) && !force) {
+        setInFlightConflict({
+          payload,
+          message: res?.message,
+          data: res?.data,
+          note: res?.note,
+        });
+        message.warning(
+          "A proof request is already pending for this connection. Confirm override to send anyway."
+        );
       } else {
         message.error(res?.message || "Failed to dispatch proof request");
       }
-    } catch {
-      message.error("Failed to dispatch proof request");
+    } catch (err) {
+      const errData = err?.response?.data || err;
+      if (isInFlightProofConflict(err) && !force) {
+        setInFlightConflict({
+          payload,
+          message: errData?.message || err?.message,
+          data: errData?.data || err?.data,
+          note: errData?.note || err?.note,
+        });
+        message.warning(
+          "A proof request is already pending for this connection. Confirm override to send anyway."
+        );
+      } else {
+        message.error(errData?.message || err?.message || "Failed to dispatch proof request");
+      }
     } finally {
       setSubmittingRequest(false);
     }
+  };
+
+  const handleCreateProofRequest = async (values) => {
+    const hasPredicate = predicateEnabled && Boolean(predicateAttr.trim());
+    if (requestedAttributes.length === 0 && !hasPredicate) {
+      message.warning("Please add at least one attribute to reveal");
+      return;
+    }
+
+    const catalogSchema = selectedCatalogSchemaId
+      ? catalogSchemas.find((s) => s.schemaId === selectedCatalogSchemaId)
+      : null;
+
+    const predicates = hasPredicate
+      ? [
+          {
+            name: predicateAttr.trim(),
+            p_type: predicateOp,
+            p_value: Number(predicateVal) || 0,
+            label: `${predicateAttr} ${predicateOp} ${predicateVal}`,
+          },
+        ]
+      : [];
+
+    const restrictions =
+      hasRestrictions && restrictionIssuerDid.trim()
+        ? [{ issuer_did: restrictionIssuerDid.trim() }]
+        : [];
+
+    const payload = {
+      name: values.requestName || "Custom Proof Request",
+      connectionId: values.connectionId,
+      ...(catalogSchema?.schemaId ? { schemaId: catalogSchema.schemaId } : {}),
+      ...(catalogSchema?.credentialDefinitions?.[0]?.credDefId
+        ? { credDefId: catalogSchema.credentialDefinitions[0].credDefId }
+        : {}),
+      requestedAttributes: requestedAttributes.map((attr) => ({
+        name: attr.name,
+        label: attr.label || attr.name,
+      })),
+      requestedPredicates: predicates,
+      restrictions,
+      comment: values.comment || "Proof verification requested via Verifier Portal",
+      auto_verify: !manualReviewEnabled,
+    };
+
+    await dispatchProofRequest(payload, forceOverrideInFlight);
   };
 
   const handleApproveVerify = async (exchangeId) => {
@@ -657,10 +701,10 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
             const computedState = isVerified
               ? "verified"
               : detailData.state === "presentation_received"
-              ? "presentation_received"
-              : detailData.state === "abandoned" || detailData.state === "rejected"
-              ? "abandoned"
-              : current.state || detailData.state;
+                ? "presentation_received"
+                : detailData.state === "abandoned" || detailData.state === "rejected"
+                  ? "abandoned"
+                  : current.state || detailData.state;
 
             const mergedPres = detailData.presentation || current.presentation || {};
             const mergedReqProof =
@@ -1764,7 +1808,13 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
             </div>
           }
           open={isRequestModalOpen}
-          onCancel={() => setIsRequestModalOpen(false)}
+          onCancel={() => {
+            setIsRequestModalOpen(false);
+            setInFlightConflict(null);
+            setForceOverrideInFlight(false);
+          }}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           width={760}
           destroyOnHidden
@@ -1785,6 +1835,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                 placeholder="Select connected holder wallet"
                 showSearch
                 optionFilterProp="children"
+                onChange={() => setInFlightConflict(null)}
               >
                 {holderConnections.map((c) => (
                   <Option key={c.connection_id || c.id} value={c.connection_id || c.id}>
@@ -2139,8 +2190,95 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
 
 
 
+            {/* 8. Override Pending Proof Request (?force=true) */}
+            <div
+              style={{
+                background: forceOverrideInFlight ? "#FFFBEB" : "var(--surface-2, #f8fafc)",
+                border: forceOverrideInFlight ? "1px solid #FDE68A" : "1px solid var(--border-color, #e2e8f0)",
+                borderRadius: 10,
+                padding: 14,
+                marginBottom: 16,
+                transition: "all 0.2s ease",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                <div>
+                  <strong style={{ fontSize: 13, color: forceOverrideInFlight ? "#B45309" : "var(--text-primary)" }}>
+                    Override Pending In-Flight Request
+                  </strong>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    Enable to bypass an existing unresponded proof request on this connection.
+                  </div>
+                </div>
+                <Switch
+                  checked={forceOverrideInFlight}
+                  onChange={(checked) => {
+                    setForceOverrideInFlight(checked);
+                    if (checked) setInFlightConflict(null);
+                  }}
+                />
+              </div>
+            </div>
+
+            {inFlightConflict && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 16, borderRadius: 10 }}
+                message="Proof Request Already In-Flight for This Connection"
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <span>
+                      {inFlightConflict.message || "A proof request is already in-flight for this connection."}
+                    </span>
+                    {inFlightConflict.data && (
+                      <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        {inFlightConflict.data.state && (
+                          <span>
+                            State: <strong>{inFlightConflict.data.state}</strong>
+                          </span>
+                        )}
+                        {inFlightConflict.data.created_at && (
+                          <span>
+                            {" "}• Created: <strong>{new Date(inFlightConflict.data.created_at).toLocaleString()}</strong>
+                          </span>
+                        )}
+                        {inFlightConflict.data.pres_ex_id && (
+                          <div style={{ marginTop: 2, fontFamily: "monospace", fontSize: 11 }}>
+                            Exchange ID: {inFlightConflict.data.pres_ex_id}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                      <Button
+                        type="primary"
+                        size="small"
+                        loading={submittingRequest}
+                        onClick={() => dispatchProofRequest(inFlightConflict.payload, true)}
+                        style={{ background: "#D97706", borderColor: "#D97706" }}
+                      >
+                        Override &amp; Send Anyway (?force=true)
+                      </Button>
+                      <Button size="small" onClick={() => setInFlightConflict(null)}>
+                        Dismiss
+                      </Button>
+                    </div>
+                  </div>
+                }
+              />
+            )}
+
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <Button onClick={() => setIsRequestModalOpen(false)}>Cancel</Button>
+              <Button
+                onClick={() => {
+                  setIsRequestModalOpen(false);
+                  setInFlightConflict(null);
+                  setForceOverrideInFlight(false);
+                }}
+              >
+                Close
+              </Button>
               <Button
                 type="primary"
                 htmlType="submit"
@@ -2177,48 +2315,50 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
           onCancel={() => {
             setSelectedRecordForDetails(null);
           }}
+          maskClosable={true}
+          keyboard={true}
           destroyOnHidden
           footer={
             !selectedRecordForDetails
               ? null
               : [
-                  selectedRecordForDetails.state === "presentation_received" && (
-                    <Button
-                      key="verify"
-                      type="primary"
-                      icon={<CheckOutlined />}
-                      style={{ background: "#10B981", borderColor: "#10B981" }}
-                      onClick={() => {
-                        handleApproveVerify(selectedRecordForDetails?.presentation_exchange_id || selectedRecordForDetails?.id);
-                      }}
-                    >
-                      Confirm &amp; Verify Presentation
-                    </Button>
-                  ),
-                  selectedRecordForDetails.state === "presentation_received" && (
-                    <Button
-                      key="reject"
-                      danger
-                      icon={<StopOutlined />}
-                      onClick={() => {
-                        handleRejectPresentation(selectedRecordForDetails?.presentation_exchange_id || selectedRecordForDetails?.id);
-                      }}
-                    >
-                      Reject Presentation
-                    </Button>
-                  ),
+                selectedRecordForDetails.state === "presentation_received" && (
                   <Button
-                    key="close"
-                    type="default"
-                    onClick={(e) => {
-                      e?.stopPropagation?.();
-                      e?.preventDefault?.();
-                      setSelectedRecordForDetails(null);
+                    key="verify"
+                    type="primary"
+                    icon={<CheckOutlined />}
+                    style={{ background: "#10B981", borderColor: "#10B981" }}
+                    onClick={() => {
+                      handleApproveVerify(selectedRecordForDetails?.presentation_exchange_id || selectedRecordForDetails?.id);
                     }}
                   >
-                    Close
-                  </Button>,
-                ].filter(Boolean)
+                    Confirm &amp; Verify Presentation
+                  </Button>
+                ),
+                selectedRecordForDetails.state === "presentation_received" && (
+                  <Button
+                    key="reject"
+                    danger
+                    icon={<StopOutlined />}
+                    onClick={() => {
+                      handleRejectPresentation(selectedRecordForDetails?.presentation_exchange_id || selectedRecordForDetails?.id);
+                    }}
+                  >
+                    Reject Presentation
+                  </Button>
+                ),
+                <Button
+                  key="close"
+                  type="default"
+                  onClick={(e) => {
+                    e?.stopPropagation?.();
+                    e?.preventDefault?.();
+                    setSelectedRecordForDetails(null);
+                  }}
+                >
+                  Close
+                </Button>,
+              ].filter(Boolean)
           }
           width={700}
         >
@@ -2647,6 +2787,17 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
           width={640}
           footer={[
             <Button
+              key="workflow-close-btn"
+              onClick={(e) => {
+                e?.stopPropagation?.();
+                e?.preventDefault?.();
+                setIsWorkflowModalOpen(false);
+              }}
+              style={{ minWidth: 80 }}
+            >
+              Close
+            </Button>,
+            <Button
               key="workflow-got-it-btn"
               type="primary"
               onClick={(e) => {
@@ -2711,6 +2862,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         {/* MODAL 4: CONNECTION MANAGER                               */}
         {/* ========================================================= */}
         <ConnectionModal
+          open={isConnectionModalOpen}
           visible={isConnectionModalOpen}
           onClose={() => {
             setIsConnectionModalOpen(false);
@@ -2726,6 +2878,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         {/* MODAL 5: PROOF TEMPLATES MANAGER                          */}
         {/* ========================================================= */}
         <ProofTemplatesModal
+          open={isTemplatesModalOpen}
           visible={isTemplatesModalOpen}
           onClose={() => setIsTemplatesModalOpen(false)}
           connections={connections}

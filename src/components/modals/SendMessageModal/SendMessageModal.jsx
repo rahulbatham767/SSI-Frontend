@@ -1,13 +1,30 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Modal, Form, Input, Button, message } from "antd";
 import { SendOutlined } from "@ant-design/icons";
 import { useDispatch } from "react-redux";
 import { sendBasicMessage } from "../../../store/slices/messagingSlice";
 
-export const SendMessageModal = ({ visible, onClose, connectionId, connectionAlias }) => {
+export const SendMessageModal = ({ open, visible, onClose, connectionId, connectionAlias }) => {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [form] = Form.useForm();
   const dispatch = useDispatch();
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setInternalOpen(isControlledOpen);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   const handleSubmit = async () => {
     try {
@@ -32,11 +49,14 @@ export const SendMessageModal = ({ visible, onClose, connectionId, connectionAli
   return (
     <Modal
       title={`Send Message to ${connectionAlias || connectionId || "Connection"}`}
-      open={visible}
-      onCancel={onClose}
+      open={Boolean(internalOpen && isControlledOpen)}
+      onCancel={handleClose}
+      maskClosable={true}
+      keyboard={true}
+      destroyOnHidden
       footer={[
-        <Button key="cancel" onClick={onClose}>
-          Cancel
+        <Button key="cancel" htmlType="button" onClick={handleClose}>
+          Close
         </Button>,
         <Button
           key="send"

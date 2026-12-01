@@ -44,6 +44,11 @@ import {
   QuestionCircleOutlined,
   FileTextOutlined,
   MailOutlined,
+  UserOutlined,
+  IdcardOutlined,
+  PhoneOutlined,
+  EditOutlined,
+  CopyOutlined,
 } from "@ant-design/icons";
 import DashboardLayout from "../../layouts/DashboardLayout/DashboardLayout";
 import StatCard from "../../components/cards/StatCard/StatCard";
@@ -100,6 +105,9 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
   const [reviewActionProcessing, setReviewActionProcessing] = useState(false);
   const [rejectionReasonInput, setRejectionReasonInput] = useState("");
   const [showRejectInput, setShowRejectInput] = useState(false);
+  const [isEditingPhone, setIsEditingPhone] = useState(false);
+  const [customPhoneInput, setCustomPhoneInput] = useState("");
+  const [isSavingPhone, setIsSavingPhone] = useState(false);
 
   const [tenantConfigForm] = Form.useForm();
   const [userForm] = Form.useForm();
@@ -162,12 +170,206 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
     };
   }, []);
 
-  // Organization Request Review Actions
-  const handleOpenReviewModal = (record) => {
-    setSelectedRequestForReview(record);
+  // Agent Registration Request Review Actions
+  const handleOpenReviewModal = async (record) => {
+    if (!record) return;
+    setIsEditingPhone(false);
+    setCustomPhoneInput("");
+
+    const targetId = record.userId || record.id || record.reservation_id;
+    const matchedUser = users.find((u) => 
+      (targetId && (String(u.id) === String(targetId) || String(u.userId) === String(targetId))) ||
+      (record.username && u.username && u.username.toLowerCase() === record.username.toLowerCase()) ||
+      (record.contact_email && u.email && u.email.toLowerCase() === record.contact_email.toLowerCase())
+    );
+
+    let localCache = {};
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        localCache = JSON.parse(window.localStorage.getItem("ssi_registered_agents_cache") || "{}");
+      }
+    } catch {}
+    const cached =
+      (record.username && localCache[record.username.toLowerCase()]) ||
+      (record.contact_email && localCache[record.contact_email.toLowerCase()]) ||
+      (targetId && localCache[targetId]) ||
+      {};
+
+    const extractCleanPhone = (...sources) => {
+      for (const src of sources) {
+        if (!src) continue;
+        if (typeof src === "string") {
+          const t = src.trim();
+          if (t && t !== "Not specified" && t !== "N/A" && t !== "null" && t !== "undefined") {
+            return t;
+          }
+          continue;
+        }
+        if (typeof src === "object") {
+          const candidates = [
+            src.phone,
+            src.contact_phone,
+            src.contactPhone,
+            src.phoneNumber,
+            src.phone_number,
+            src.mobile,
+            src.mobileNumber,
+            src.mobile_number,
+            src.contactNumber,
+            src.contact_number,
+            src.contact_no,
+            src.tel,
+            src.telephone,
+            src.verificationData?.phone,
+            src.verificationData?.phoneNumber,
+            src.verificationData?.mobile,
+            src.profile?.phone,
+            src.profile?.phoneNumber,
+            src.profile?.mobile,
+            src.user?.phone,
+            src.user?.phoneNumber,
+            src.meta?.phone,
+            src.metadata?.phone,
+            src.raw?.phone,
+            src.raw?.contact_phone,
+            src.raw?.phoneNumber,
+            src.raw?.mobile,
+          ];
+          for (const v of candidates) {
+            if (typeof v === "string") {
+              const t = v.trim();
+              if (t && t !== "Not specified" && t !== "N/A" && t !== "null" && t !== "undefined") {
+                return t;
+              }
+            }
+          }
+        }
+      }
+      return "";
+    };
+
+    const initialPhone = extractCleanPhone(record, matchedUser, record.raw, cached);
+
+    const merged = {
+      ...matchedUser,
+      ...record,
+      ...(record.raw || {}),
+      first_name: record.first_name || matchedUser?.first_name || matchedUser?.firstName || record.raw?.first_name || cached.first_name || "",
+      last_name: record.last_name || matchedUser?.last_name || matchedUser?.lastName || record.raw?.last_name || cached.last_name || "",
+      contact_name: record.fullName || record.contact_name || matchedUser?.contact_name || matchedUser?.fullName || cached.fullName || (record.first_name ? `${record.first_name} ${record.last_name || ''}`.trim() : "") || record.username,
+      contact_email: record.contact_email || record.email || matchedUser?.email || record.raw?.email || cached.email || "",
+      phone: initialPhone,
+      contact_phone: initialPhone,
+      organizationName: record.organizationName || matchedUser?.organizationName || matchedUser?.organization || record.tenant_name || record.raw?.organizationName || cached.organizationName || "",
+      organization_type: record.organizationType || record.organization_type || matchedUser?.organizationType || matchedUser?.organization_type || record.raw?.organizationType || cached.organizationType || "Participant Organization",
+      issuerDomain: record.issuerDomain || record.CredentialIssuerDomain || matchedUser?.CredentialIssuerDomain || record.raw?.CredentialIssuerDomain || cached.CredentialIssuerDomain || "",
+      verifierDomain: record.verifierDomain || matchedUser?.verifierDomain || record.raw?.verifierDomain || "",
+      dob: record.dob || matchedUser?.dob || record.raw?.dob || cached.dob || "",
+      gender: record.gender || matchedUser?.gender || record.raw?.gender || cached.gender || "",
+      occupation: record.occupation || matchedUser?.occupation || record.raw?.occupation || cached.occupation || "",
+      institution: record.institution || matchedUser?.institution || record.institutionOrOrganization || matchedUser?.institutionOrOrganization || record.raw?.institutionOrOrganization || cached.institution || "",
+      region: record.region || matchedUser?.region || record.raw?.region || (record.regionCity || record.regionState ? `${record.regionCity || ''}, ${record.regionState || ''}`.trim().replace(/^,|,$/g, '') : "") || (cached.regionCity || cached.regionState ? `${cached.regionCity || ''}, ${cached.regionState || ''}`.trim().replace(/^,|,$/g, '') : ""),
+      wallet_name: record.wallet_name || record.walletName || `${(record.username || "agent").toLowerCase().replace(/[^a-z0-9_-]/g, "_")}_subwallet`,
+      verificationMethod: record.verificationMethod || matchedUser?.verificationMethod || record.raw?.verificationMethod || "email",
+    };
+
+    setSelectedRequestForReview(merged);
     setShowRejectInput(false);
     setRejectionReasonInput("");
     setIsReviewModalOpen(true);
+
+    // If phone is still not found and targetId exists, query backend directly
+    if (!initialPhone && targetId) {
+      try {
+        const uRes = await adminService.getUser(targetId);
+        const uData = uRes?.data?.user || uRes?.data || uRes?.user || uRes;
+        const fetchedPhone = extractCleanPhone(uData);
+        if (fetchedPhone) {
+          setSelectedRequestForReview((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              phone: fetchedPhone,
+              contact_phone: fetchedPhone,
+            };
+          });
+        }
+      } catch (err) {
+        console.debug("Backend user lookup:", err);
+      }
+    }
+  };
+
+  const handleSaveCustomPhone = async () => {
+    const cleanNum = customPhoneInput.trim();
+    if (!cleanNum) {
+      message.warning("Please enter a valid phone number");
+      return;
+    }
+    setIsSavingPhone(true);
+    try {
+      const targetUser = selectedRequestForReview;
+      const targetId = targetUser?.userId || targetUser?.id || targetUser?.reservation_id;
+      const uKey = (targetUser?.username || "").toLowerCase();
+      const eKey = (targetUser?.contact_email || targetUser?.email || "").toLowerCase();
+
+      // 1. Permanently remember in localStorage cache
+      try {
+        const cache = JSON.parse(localStorage.getItem("ssi_registered_agents_cache") || "{}");
+        const existing = cache[uKey] || (targetId && cache[targetId]) || {};
+        const updated = {
+          ...existing,
+          phone: cleanNum,
+          contact_phone: cleanNum,
+          phoneNumber: cleanNum,
+        };
+        if (uKey) cache[uKey] = updated;
+        if (eKey) cache[eKey] = updated;
+        if (targetId) cache[targetId] = updated;
+        localStorage.setItem("ssi_registered_agents_cache", JSON.stringify(cache));
+      } catch (err) {
+        console.warn("Error caching phone in localStorage:", err);
+      }
+
+      // 2. Persist to backend if targetId exists
+      if (targetId) {
+        try {
+          await adminService.saveUser?.({
+            ...targetUser,
+            id: targetId,
+            userId: targetId,
+            phone: cleanNum,
+            contact_phone: cleanNum,
+          });
+        } catch {
+          try {
+            await adminApi.updateUserStatus(targetId, { phone: cleanNum, contact_phone: cleanNum });
+          } catch (patchErr) {
+            console.debug("Backend phone patch attempt:", patchErr);
+          }
+        }
+      }
+
+      // 3. Update current review modal state
+      setSelectedRequestForReview((prev) => (prev ? { ...prev, phone: cleanNum, contact_phone: cleanNum } : prev));
+
+      // 4. Update reservations table state
+      setReservations((prev) =>
+        prev.map((r) =>
+          (r.reservation_id === targetId || r.userId === targetId || (r.username && uKey && r.username.toLowerCase() === uKey))
+            ? { ...r, phone: cleanNum, contact_phone: cleanNum }
+            : r
+        )
+      );
+
+      message.success(`Contact phone updated to ${cleanNum}`);
+      setIsEditingPhone(false);
+    } catch (err) {
+      console.error("Failed to save contact phone:", err);
+      message.error("Failed to update contact phone");
+    } finally {
+      setIsSavingPhone(false);
+    }
   };
 
   const formatApprovalError = (errOrMsg, record, targetUserId) => {
@@ -562,15 +764,17 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
       render: (t) => <span className="mono-badge">{t}</span>,
     },
     {
-      title: "Organization",
+      title: "Agent / Organization",
       dataIndex: "tenant_name",
       key: "tenant_name",
       width: 220,
       render: (t, r) => (
         <div>
-          <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>{t}</div>
+          <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+            {r.organizationName || t || r.contact_name || `@${r.username}`}
+          </div>
           <div className="mono-subtext" style={{ fontSize: 11 }}>
-            {r.organization_type || "Participant Organization"}
+            @{r.username} • {r.issuerDomain ? `${r.issuerDomain} Sector` : r.verifierDomain ? `${r.verifierDomain} Sector` : r.organization_type || "Participant Agent"}
           </div>
         </div>
       ),
@@ -606,7 +810,10 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
               </Tooltip>
             )}
           </div>
-          <div className="mono-subtext">{r.contact_email}</div>
+          <div className="mono-subtext" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <span>{r.contact_email}</span>
+            {r.phone && <span style={{ color: "var(--text-secondary)" }}>• 📞 {r.phone}</span>}
+          </div>
         </div>
       ),
     },
@@ -1607,134 +1814,354 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
         )}
 
         {/* ========================================================= */}
-        {/* MODAL: REVIEW ORGANIZATION REQUEST                        */}
+        {/* MODAL: REVIEW AGENT REGISTRATION REQUEST                  */}
         {/* ========================================================= */}
         <Modal
           title={
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <BankOutlined style={{ color: "#2563EB" }} />
-              <span>Review Organization Request: {selectedRequestForReview?.tenant_name}</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 32 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 10,
+                  background: selectedRequestForReview?.requested_role === "issuer" ? "#EFF6FF" : selectedRequestForReview?.requested_role === "verifier" ? "#F5F3FF" : "#ECFDF5",
+                  border: `1px solid ${selectedRequestForReview?.requested_role === "issuer" ? "#DBEAFE" : selectedRequestForReview?.requested_role === "verifier" ? "#EDE9FE" : "#D1FAE5"}`,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}>
+                  {selectedRequestForReview?.requested_role === "issuer" ? (
+                    <BankOutlined style={{ color: "#2563EB", fontSize: 18 }} />
+                  ) : selectedRequestForReview?.requested_role === "verifier" ? (
+                    <SafetyCertificateOutlined style={{ color: "#7C3AED", fontSize: 18 }} />
+                  ) : (
+                    <UserOutlined style={{ color: "#10B981", fontSize: 18 }} />
+                  )}
+                </div>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: "#0F172A", lineHeight: "22px" }}>
+                    Review Agent Registration: {selectedRequestForReview?.contact_name || selectedRequestForReview?.username}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#64748B", fontWeight: 400, marginTop: 2 }}>
+                    Account <strong style={{ color: "#2563EB" }}>@{selectedRequestForReview?.username}</strong>
+                  </div>
+                </div>
+              </div>
+              <div style={{ marginRight: 6 }}>
+                {selectedRequestForReview && renderRoleTag(selectedRequestForReview.requested_role)}
+              </div>
             </div>
           }
           open={isReviewModalOpen}
           onCancel={() => {
-            if (!reviewActionProcessing) {
-              setIsReviewModalOpen(false);
-              setSelectedRequestForReview(null);
-              setShowRejectInput(false);
-            }
+            setIsReviewModalOpen(false);
+            setSelectedRequestForReview(null);
+            setShowRejectInput(false);
+            setIsEditingPhone(false);
+            setCustomPhoneInput("");
           }}
-          width={680}
+          maskClosable={true}
+          keyboard={true}
+          width={840}
           footer={null}
           destroyOnHidden
         >
           {selectedRequestForReview && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 16 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 14 }}>
               {/* Status Alert Banner */}
               {selectedRequestForReview.state === "pending" ? (
                 <Alert
                   message="Pending Governance Approval"
-                  description="This organization has applied to join the network. Review the submitted details and requested capabilities below."
+                  description="This agent has submitted registration credentials to join the Aries SSI Network. Review the identity attributes, institutional profile, and requested ledger capabilities below."
                   type="warning"
                   showIcon
+                  style={{ borderRadius: 8 }}
                 />
               ) : selectedRequestForReview.state === "approved" ? (
                 <Alert
-                  message="Organization Approved & Provisioned"
-                  description={`Approved on ${selectedRequestForReview.updated_at ? new Date(selectedRequestForReview.updated_at).toLocaleDateString() : "Recent Date"}. Tenant enclave active.`}
+                  message="Agent Approved & Active"
+                  description={`Approved on ${selectedRequestForReview.updated_at ? new Date(selectedRequestForReview.updated_at).toLocaleDateString() : "Recent Date"}. Sovereign sub-wallet enclave (${selectedRequestForReview.wallet_name || selectedRequestForReview.username + '_subwallet'}) provisioned in ACA-Py multi-tenancy.`}
                   type="success"
                   showIcon
+                  style={{ borderRadius: 8 }}
                 />
               ) : (
                 <Alert
-                  message="Organization Request Rejected"
-                  description={selectedRequestForReview.state_notes || "Request was declined during compliance review."}
+                  message="Agent Registration Rejected"
+                  description={selectedRequestForReview.state_notes || "Application was rejected during administrative compliance review."}
                   type="error"
                   showIcon
+                  style={{ borderRadius: 8 }}
                 />
               )}
 
-              {/* Organization & Contact Information */}
-              <Descriptions bordered column={2} size="small" style={{ borderRadius: 8 }}>
-                <Descriptions.Item label="Request ID">
-                  <span className="mono-badge">{selectedRequestForReview.reservation_id}</span>
-                </Descriptions.Item>
-                <Descriptions.Item label="Submission Date">
-                  {new Date(selectedRequestForReview.created_at).toLocaleString()}
-                </Descriptions.Item>
-                <Descriptions.Item label="Organization Name" span={2}>
-                  <strong style={{ fontSize: 14 }}>{selectedRequestForReview.tenant_name}</strong>
-                </Descriptions.Item>
-                <Descriptions.Item label="Organization Type">
-                  {selectedRequestForReview.organization_type || "Commercial Enterprise"}
-                </Descriptions.Item>
-                <Descriptions.Item label="Official Domain">
-                  <code>{selectedRequestForReview.domain || "N/A"}</code>
-                </Descriptions.Item>
-                <Descriptions.Item label="Primary Contact">
-                  {selectedRequestForReview.contact_name}
-                </Descriptions.Item>
-                <Descriptions.Item label="Contact Email">
-                  <span className="mono-subtext">{selectedRequestForReview.contact_email}</span>
-                </Descriptions.Item>
-                <Descriptions.Item label="Contact Phone">
-                  {selectedRequestForReview.contact_phone || "Not specified"}
-                </Descriptions.Item>
-                <Descriptions.Item label="Email Verification">
-                  {selectedRequestForReview.emailVerified ? (
-                    <Tag color="success" icon={<CheckCircleOutlined />}>Verified</Tag>
-                  ) : (
-                    <Tag color="error" icon={<ClockCircleOutlined />}>Unverified</Tag>
-                  )}
-                </Descriptions.Item>
-                <Descriptions.Item label="Requested Role">
-                  {renderRoleTag(selectedRequestForReview.requested_role)}
-                </Descriptions.Item>
-              </Descriptions>
+              {/* SECTION 1: Agent Account & Identity */}
+              <div className="review-detail-card">
+                <div className="review-detail-card-header">
+                  <UserOutlined style={{ color: "#2563EB", fontSize: 14 }} />
+                  <span>Agent Identity & Account Details</span>
+                </div>
+                <Descriptions
+                  className="review-descriptions-table"
+                  bordered
+                  column={2}
+                  size="small"
+                >
+                  <Descriptions.Item label="Agent Username">
+                    <span style={{ color: "#2563EB", fontWeight: 700, fontSize: 13, background: "#EFF6FF", padding: "2px 8px", borderRadius: 4, border: "1px solid #BFDBFE" }}>
+                      @{selectedRequestForReview.username}
+                    </span>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Full / Legal Name">
+                    <strong style={{ color: "#0F172A", fontSize: 13 }}>
+                      {selectedRequestForReview.fullName ||
+                        (selectedRequestForReview.first_name
+                          ? `${selectedRequestForReview.first_name} ${selectedRequestForReview.last_name || ""}`.trim()
+                          : selectedRequestForReview.contact_name || "N/A")}
+                    </strong>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Email Address">
+                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "#334155" }}>
+                      {selectedRequestForReview.contact_email || selectedRequestForReview.email}
+                    </span>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Email Verification">
+                    {selectedRequestForReview.emailVerified ? (
+                      <Tag color="success" icon={<CheckCircleOutlined />} style={{ borderRadius: 4, fontWeight: 500 }}>Verified</Tag>
+                    ) : (
+                      <Tag color="error" icon={<ClockCircleOutlined />} style={{ borderRadius: 4, fontWeight: 500 }}>Unverified</Tag>
+                    )}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Contact Phone">
+                    {isEditingPhone ? (
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "nowrap" }}>
+                        <Input
+                          size="small"
+                          placeholder="+91 9876543210"
+                          value={customPhoneInput}
+                          onChange={(e) => setCustomPhoneInput(e.target.value)}
+                          style={{ width: 140, flexShrink: 0 }}
+                          autoFocus
+                          onPressEnter={handleSaveCustomPhone}
+                        />
+                        <Button
+                          size="small"
+                          type="primary"
+                          icon={<CheckOutlined />}
+                          loading={isSavingPhone}
+                          onClick={handleSaveCustomPhone}
+                          style={{ flexShrink: 0 }}
+                        >
+                          Save
+                        </Button>
+                        <Button
+                          size="small"
+                          icon={<CloseCircleOutlined />}
+                          onClick={() => setIsEditingPhone(false)}
+                          style={{ flexShrink: 0 }}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {selectedRequestForReview.phone ? (
+                          <span className="contact-phone-chip">
+                            <PhoneOutlined style={{ color: "#16A34A" }} />
+                            <span>{selectedRequestForReview.phone}</span>
+                          </span>
+                        ) : (
+                          <span style={{ color: "#94A3B8", fontStyle: "italic", fontSize: 12 }}>
+                            Not specified
+                          </span>
+                        )}
+                        <Tooltip title={selectedRequestForReview.phone ? "Edit phone number" : "Add phone number"}>
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={selectedRequestForReview.phone ? <EditOutlined style={{ color: "#64748B", fontSize: 12 }} /> : <PlusOutlined style={{ color: "#2563EB", fontSize: 12 }} />}
+                            style={{ width: 22, height: 22, padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                            onClick={() => {
+                              setCustomPhoneInput(selectedRequestForReview.phone || "");
+                              setIsEditingPhone(true);
+                            }}
+                          />
+                        </Tooltip>
+                      </div>
+                    )}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Verification Method">
+                    <Tag color="blue" style={{ textTransform: "capitalize", borderRadius: 4, fontWeight: 500 }}>
+                      {selectedRequestForReview.verificationMethod || "Email OTP"}
+                    </Tag>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Submission Date" span={2}>
+                    <span style={{ fontSize: 12, color: "#475569" }}>
+                      {new Date(selectedRequestForReview.created_at).toLocaleString()}
+                    </span>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Request / User ID" span={2}>
+                    <div className="uuid-display-chip">
+                      <span>{selectedRequestForReview.reservation_id}</span>
+                      <Tooltip title="Copy Request ID">
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<CopyOutlined style={{ fontSize: 12, color: "#64748B" }} />}
+                          onClick={() => {
+                            navigator.clipboard.writeText(selectedRequestForReview.reservation_id);
+                            message.success("Request ID copied to clipboard");
+                          }}
+                          style={{ width: 20, height: 20, padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                        />
+                      </Tooltip>
+                    </div>
+                  </Descriptions.Item>
+                </Descriptions>
+              </div>
+
+              {/* SECTION 2: Institutional & Domain Profile */}
+              <div className="review-detail-card">
+                <div className="review-detail-card-header">
+                  <BankOutlined style={{ color: "#7C3AED", fontSize: 14 }} />
+                  <span>Institutional & Domain Profile</span>
+                </div>
+                <Descriptions className="review-descriptions-table" bordered column={2} size="small">
+                  <Descriptions.Item label="Organization Name" span={2}>
+                    <strong style={{ fontSize: 14, color: "#0F172A" }}>
+                      {selectedRequestForReview.organizationName ||
+                        selectedRequestForReview.tenant_name ||
+                        (selectedRequestForReview.requested_role === "holder"
+                          ? "Individual / Citizen Holder"
+                          : "Self-Registered Entity")}
+                    </strong>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Organization Type">
+                    {selectedRequestForReview.organization_type ||
+                      (selectedRequestForReview.requested_role === "holder"
+                        ? "Individual Identity"
+                        : "Participant Organization")}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Official Domain">
+                    <code style={{ background: "#F1F5F9", padding: "2px 6px", borderRadius: 4, color: "#334155" }}>
+                      {selectedRequestForReview.domain || "N/A"}
+                    </code>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Accredited Domain / Sector">
+                    {selectedRequestForReview.issuerDomain ? (
+                      <Tag color="geekblue" style={{ textTransform: "capitalize", borderRadius: 4 }}>
+                        {selectedRequestForReview.issuerDomain} Sector
+                      </Tag>
+                    ) : selectedRequestForReview.verifierDomain ? (
+                      <Tag color="purple" style={{ textTransform: "capitalize", borderRadius: 4 }}>
+                        {selectedRequestForReview.verifierDomain} Sector
+                      </Tag>
+                    ) : (
+                      <span>General SSI Credentials</span>
+                    )}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Geographic Region">
+                    {selectedRequestForReview.region || "National / Unrestricted"}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Target Sub-Wallet Enclave" span={2}>
+                    <div className="wallet-enclave-chip">
+                      <span>{selectedRequestForReview.wallet_name || `${selectedRequestForReview.username}_subwallet`}</span>
+                      <Tag color="purple" style={{ borderRadius: 4, margin: 0 }}>Aries Multi-Tenancy Enclave</Tag>
+                    </div>
+                  </Descriptions.Item>
+                </Descriptions>
+              </div>
+
+              {/* SECTION 3: Holder Demographics (if holder role or demographic fields present) */}
+              {(selectedRequestForReview.requested_role === "holder" ||
+                selectedRequestForReview.dob ||
+                selectedRequestForReview.gender ||
+                selectedRequestForReview.occupation ||
+                selectedRequestForReview.institution) && (
+                <div className="review-detail-card">
+                  <div className="review-detail-card-header">
+                    <IdcardOutlined style={{ color: "#10B981", fontSize: 14 }} />
+                    <span>Citizen / Holder Profile</span>
+                  </div>
+                  <Descriptions className="review-descriptions-table" bordered column={2} size="small">
+                    <Descriptions.Item label="Date of Birth">
+                      {selectedRequestForReview.dob || "Not specified"}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Gender">
+                      <span style={{ textTransform: "capitalize" }}>
+                        {selectedRequestForReview.gender || "Not specified"}
+                      </span>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Occupation">
+                      {selectedRequestForReview.occupation || "Not specified"}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Institution / University">
+                      {selectedRequestForReview.institution || "Not specified"}
+                    </Descriptions.Item>
+                    {Array.isArray(selectedRequestForReview.skills) &&
+                      selectedRequestForReview.skills.length > 0 && (
+                        <Descriptions.Item label="Skills / Attributes" span={2}>
+                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                            {selectedRequestForReview.skills.map((s, idx) => (
+                              <Tag key={idx} color="default" style={{ borderRadius: 4 }}>{s}</Tag>
+                            ))}
+                          </div>
+                        </Descriptions.Item>
+                      )}
+                  </Descriptions>
+                </div>
+              )}
 
               {/* Warning if email is unverified */}
               {!selectedRequestForReview.emailVerified && (
                 <Alert
-                  message="Email Verification Required"
-                  description="This applicant has not completed email verification. The approval endpoint (POST /api/v1/admin/registrations/:userId/approve) requires email verification prior to sub-wallet provisioning."
+                  message="Email Verification Required Prior to Sub-Wallet Provisioning"
+                  description="This applicant has not completed email verification. Approving this agent requires a verified email address."
                   type="warning"
                   showIcon
-                  style={{ borderRadius: 8, marginTop: 10 }}
+                  style={{ borderRadius: 8 }}
                 />
               )}
 
-              {/* Requested Capabilities */}
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)", marginBottom: 6 }}>
-                  Requested Network Capabilities
+              {/* SECTION 4: Requested Network Capabilities */}
+              <div className="review-detail-card">
+                <div className="review-detail-card-header">
+                  <SafetyCertificateOutlined style={{ color: "#2563EB", fontSize: 14 }} />
+                  <span>Requested Network Capabilities</span>
                 </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <div style={{ padding: "12px 16px", display: "flex", gap: 8, flexWrap: "wrap", background: "#FFFFFF" }}>
                   {(selectedRequestForReview.requested_capabilities || [
                     "Credential Issuance / Verification",
                   ]).map((cap, i) => (
-                    <Tag key={i} color="blue" icon={<CheckCircleOutlined />}>
+                    <Tag
+                      key={i}
+                      color="blue"
+                      icon={<CheckCircleOutlined />}
+                      style={{ padding: "4px 10px", fontSize: 12, borderRadius: 6, fontWeight: 500 }}
+                    >
                       {cap}
                     </Tag>
                   ))}
                 </div>
               </div>
 
-              {/* Application Notes */}
+              {/* SECTION 5: Governance Notes */}
               {selectedRequestForReview.state_notes && (
-                <div style={{ padding: "10px 14px", background: "var(--surface-2)", borderRadius: 8, fontSize: 12 }}>
-                  <strong>Governance Notes:</strong> {selectedRequestForReview.state_notes}
+                <div style={{ padding: "10px 16px", background: "#F8FAFC", borderRadius: 8, fontSize: 12, border: "1px solid #E2E8F0", color: "#475569" }}>
+                  <strong style={{ color: "#1E293B" }}>Governance Notes:</strong> {selectedRequestForReview.state_notes}
                 </div>
               )}
 
               {/* Rejection reason input if prompted */}
               {showRejectInput && (
-                <div style={{ padding: 12, background: "#FEF2F2", borderRadius: 8, border: "1px solid #FCA5A5" }}>
+                <div style={{ padding: 14, background: "#FEF2F2", borderRadius: 8, border: "1px solid #FCA5A5" }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: "#991B1B", marginBottom: 6 }}>
                     Reason for Rejection (Recorded in Audit Trail)
                   </div>
                   <TextArea
                     rows={2}
-                    placeholder="Enter reason for rejecting this onboarding request..."
+                    placeholder="Enter reason for rejecting this agent registration..."
                     value={rejectionReasonInput}
                     onChange={(e) => setRejectionReasonInput(e.target.value)}
                   />
@@ -1755,58 +2182,43 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                 </div>
               )}
 
-              {/* Action Buttons */}
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+              {/* FOOTER ACTIONS: strictly Close, Reject Request, and Approve Request */}
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginTop: 10,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--border-color, #E2E8F0)",
+                }}
+              >
                 <Button
                   onClick={() => {
                     setIsReviewModalOpen(false);
                     setSelectedRequestForReview(null);
                     setShowRejectInput(false);
+                    setIsEditingPhone(false);
+                    setCustomPhoneInput("");
                   }}
                 >
                   Close
                 </Button>
 
-                {selectedRequestForReview.state === "pending" && (
+                {selectedRequestForReview.state === "pending" ? (
                   <Space size="middle">
-                    <Button
-                      icon={<MailOutlined style={{ color: "#2563EB" }} />}
-                      onClick={() => {
-                        const applicantEmail =
-                          selectedRequestForReview.email ||
-                          selectedRequestForReview.contact_email ||
-                          selectedRequestForReview.username ||
-                          "";
-                        setAdminOtpModalData({
-                          open: true,
-                          email: applicantEmail,
-                          userId: selectedRequestForReview.userId || selectedRequestForReview.id || selectedRequestForReview.reservation_id,
-                          title: "Verify Email OTP",
-                        });
-                      }}
-                      style={{ borderColor: "#2563EB", color: "#2563EB", fontWeight: 500 }}
-                    >
-                      Verify Email OTP
-                    </Button>
-
-                    <Button
-                      icon={<QuestionCircleOutlined />}
-                      onClick={() => handleRequestMoreInfo(selectedRequestForReview)}
-                    >
-                      Request Info
-                    </Button>
-
                     <Button
                       danger
                       icon={<CloseCircleOutlined />}
-                      onClick={() => setShowRejectInput(true)}
+                      onClick={() => setShowRejectInput((prev) => !prev)}
+                      disabled={reviewActionProcessing}
                     >
                       Reject Request
                     </Button>
 
                     <Popconfirm
-                      title="Approve organization onboarding?"
-                      description="This will authorize the organization and provision a dedicated multi-tenant wallet enclave on the network."
+                      title="Approve agent registration?"
+                      description={`This will authorize @${selectedRequestForReview.username} and provision a dedicated sovereign sub-wallet enclave (${selectedRequestForReview.wallet_name || selectedRequestForReview.username + '_subwallet'}) on the Aries network.`}
                       onConfirm={() => handleApproveRequest(selectedRequestForReview)}
                       okText="Approve & Provision"
                       okType="primary"
@@ -1822,6 +2234,19 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                       </Button>
                     </Popconfirm>
                   </Space>
+                ) : (
+                  <Button
+                    type="primary"
+                    onClick={() => {
+                      setIsReviewModalOpen(false);
+                      setSelectedRequestForReview(null);
+                      setShowRejectInput(false);
+                      setIsEditingPhone(false);
+                      setCustomPhoneInput("");
+                    }}
+                  >
+                    Close
+                  </Button>
                 )}
               </div>
             </div>
@@ -1840,9 +2265,14 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isGuideModalOpen}
           onCancel={() => setIsGuideModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
           width={720}
           footer={[
-            <Button key="close" type="primary" onClick={() => setIsGuideModalOpen(false)} style={{ background: "#1B365D", borderColor: "#1B365D" }}>
+            <Button key="close" onClick={() => setIsGuideModalOpen(false)}>
+              Close
+            </Button>,
+            <Button key="got-it" type="primary" onClick={() => setIsGuideModalOpen(false)} style={{ background: "#1B365D", borderColor: "#1B365D" }}>
               Got It
             </Button>,
           ]}
@@ -1917,6 +2347,8 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isTenantModalOpen}
           onCancel={() => setIsTenantModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           destroyOnHidden
         >
@@ -1991,6 +2423,8 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={!!selectedUserForView}
           onCancel={() => setSelectedUserForView(null)}
+          maskClosable={true}
+          keyboard={true}
           footer={[
             <Button key="close" onClick={() => setSelectedUserForView(null)}>
               Close
@@ -2075,6 +2509,8 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
           title="Register New User Account"
           open={isUserModalOpen}
           onCancel={() => setIsUserModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           destroyOnHidden
         >
@@ -2184,6 +2620,8 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={!!selectedAuditLog}
           onCancel={() => setSelectedAuditLog(null)}
+          maskClosable={true}
+          keyboard={true}
           footer={[
             <Button key="close" onClick={() => setSelectedAuditLog(null)}>
               Close

@@ -15,6 +15,7 @@ import {
 const { Text, Paragraph } = Typography;
 
 export default function ConnectionModal({
+  open,
   visible,
   onClose,
   connections = [],
@@ -22,6 +23,8 @@ export default function ConnectionModal({
   onReceiveInvitation,
   role = "agent",
 }) {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("active");
   const [invitationAlias, setInvitationAlias] = useState("");
   const [generatedInvitation, setGeneratedInvitation] = useState(null);
@@ -30,12 +33,24 @@ export default function ConnectionModal({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!visible) {
+    setInternalOpen(isControlledOpen);
+    if (!isControlledOpen) {
       setGeneratedInvitation(null);
       setReceiveInput("");
       setReceiveAlias("");
     }
-  }, [visible]);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   const activeConnections = connections.filter((c) => c.state === "active" || c.rfc23_state === "completed");
   const pendingConnections = connections.filter((c) => c.state !== "active" && c.rfc23_state !== "completed");
@@ -346,10 +361,13 @@ export default function ConnectionModal({
           <span>Connection Manager & Peer Invitations</span>
         </div>
       }
-      open={visible}
-      onCancel={onClose}
+      open={Boolean(internalOpen && isControlledOpen)}
+      onCancel={handleClose}
+      onOk={handleClose}
+      maskClosable={true}
+      keyboard={true}
       footer={[
-        <Button key="close" onClick={onClose} style={{ borderRadius: 8 }}>
+        <Button key="close" htmlType="button" onClick={handleClose} style={{ borderRadius: 8 }}>
           Close
         </Button>,
       ]}

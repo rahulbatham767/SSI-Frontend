@@ -13,6 +13,7 @@ import {
   Empty,
   Spin,
   Alert,
+  Switch,
 } from "antd";
 import {
   FileProtectOutlined,
@@ -26,7 +27,9 @@ import "./ProofTemplatesModal.css";
 
 const { Option } = Select;
 
-export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequestSent }) => {
+export const ProofTemplatesModal = ({ open, visible, onClose, connections = [], onRequestSent }) => {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [form] = Form.useForm();
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -38,6 +41,29 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
   const [selectedTemplateForDispatch, setSelectedTemplateForDispatch] = useState(null);
   const [selectedConnectionId, setSelectedConnectionId] = useState("");
   const [dispatching, setDispatching] = useState(false);
+  const [forceOverride, setForceOverride] = useState(false);
+  const [inFlightConflict, setInFlightConflict] = useState(null);
+
+  useEffect(() => {
+    setInternalOpen(isControlledOpen);
+    if (!isControlledOpen) {
+      setDispatchModalVisible(false);
+      setInFlightConflict(null);
+    }
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setDispatchModalVisible(false);
+    setInFlightConflict(null);
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   const fetchTemplates = async () => {
     setLoading(true);
@@ -75,10 +101,10 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
   };
 
   useEffect(() => {
-    if (visible) {
+    if (isControlledOpen) {
       fetchTemplates();
     }
-  }, [visible]);
+  }, [isControlledOpen]);
 
   const handleCreate = async (values) => {
     setCreating(true);
@@ -118,30 +144,73 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
   const openDispatch = (template) => {
     setSelectedTemplateForDispatch(template);
     setSelectedConnectionId(connections[0]?.connection_id || connections[0]?.id || "");
+    setForceOverride(false);
+    setInFlightConflict(null);
     setDispatchModalVisible(true);
   };
 
-  const handleDispatch = async () => {
+  const isInFlightConflict = (errOrRes) => {
+    if (!errOrRes) return false;
+    const raw = errOrRes?.response?.data || errOrRes;
+    const msg = String(raw?.message || errOrRes?.message || "").toLowerCase();
+    const note = String(raw?.note || errOrRes?.note || "").toLowerCase();
+    return (
+      errOrRes?.status === 409 ||
+      errOrRes?.statusCode === 409 ||
+      msg.includes("in-flight") ||
+      msg.includes("already in flight") ||
+      note.includes("force=true")
+    );
+  };
+
+  const handleDispatch = async (overrideForce = forceOverride) => {
     if (!selectedConnectionId) {
       message.warning("Please select a holder connection");
       return;
     }
 
+    const useForce = Boolean(overrideForce === true);
     setDispatching(true);
+    setInFlightConflict(null);
     try {
-      await verifierApi.requestProofFromTemplate(selectedTemplateForDispatch.id, {
-        connection_id: selectedConnectionId,
-      });
-      message.success("Proof request dispatched to holder successfully!");
+      const res = await verifierApi.requestProofFromTemplate(
+        selectedTemplateForDispatch.id,
+        { connection_id: selectedConnectionId },
+        useForce ? { force: true } : {}
+      );
+      if (res?.success === false && isInFlightConflict(res) && !useForce) {
+        setInFlightConflict({ message: res?.message, data: res?.data, note: res?.note });
+        message.warning("A proof request is already pending on this connection.");
+        return;
+      }
+      message.success(
+        useForce
+          ? "Proof request force-dispatched to holder successfully!"
+          : "Proof request dispatched to holder successfully!"
+      );
       setDispatchModalVisible(false);
+      setForceOverride(false);
+      setInFlightConflict(null);
       if (onRequestSent) onRequestSent();
       if (onClose) onClose();
     } catch (err) {
-      message.error(err?.message || "Failed to dispatch proof request from template");
+      const errData = err?.response?.data || err;
+      if (isInFlightConflict(err) && !useForce) {
+        setInFlightConflict({
+          message: errData?.message || err?.message,
+          data: errData?.data || err?.data,
+          note: errData?.note || err?.note,
+        });
+        message.warning("A proof request is already pending on this connection.");
+      } else {
+        message.error(errData?.message || err?.message || "Failed to dispatch proof request from template");
+      }
     } finally {
       setDispatching(false);
     }
   };
+
+  const modalOpen = Boolean(internalOpen && isControlledOpen);
 
   return (
     <>
@@ -153,10 +222,21 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
             <span>Proof Verification Templates (Reusable Blueprint Catalog)</span>
           </div>
         }
-        open={visible}
-        onCancel={onClose}
+        open={modalOpen}
+        onCancel={handleClose}
+        onOk={handleClose}
+        maskClosable={true}
+        keyboard={true}
+        destroyOnHidden={true}
+        destroyOnClose={true}
         footer={[
-          <Button key="close" onClick={onClose}>
+          <Button
+            key="close"
+            type="default"
+            htmlType="button"
+            onClick={handleClose}
+            style={{ minWidth: 80, cursor: "pointer" }}
+          >
             Close
           </Button>,
         ]}
@@ -275,17 +355,37 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
       <Modal
         title={`Request Proof: ${selectedTemplateForDispatch?.name || "Template"}`}
         open={dispatchModalVisible}
-        onCancel={() => setDispatchModalVisible(false)}
+        onCancel={(e) => {
+          e?.stopPropagation?.();
+          e?.preventDefault?.();
+          setDispatchModalVisible(false);
+          setInFlightConflict(null);
+        }}
+        maskClosable={true}
+        keyboard={true}
+        destroyOnHidden={true}
         footer={[
-          <Button key="cancel" onClick={() => setDispatchModalVisible(false)}>
-            Cancel
+          <Button
+            key="cancel"
+            type="default"
+            htmlType="button"
+            onClick={(e) => {
+              e?.stopPropagation?.();
+              e?.preventDefault?.();
+              setDispatchModalVisible(false);
+              setInFlightConflict(null);
+            }}
+            style={{ minWidth: 80, cursor: "pointer" }}
+          >
+            Close
           </Button>,
           <Button
             key="send"
             type="primary"
+            htmlType="button"
             icon={<SendOutlined />}
             loading={dispatching}
-            onClick={handleDispatch}
+            onClick={() => handleDispatch(forceOverride)}
           >
             Send Request to Holder
           </Button>,
@@ -297,7 +397,10 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
         <Select
           style={{ width: "100%", marginTop: 8 }}
           value={selectedConnectionId}
-          onChange={setSelectedConnectionId}
+          onChange={(val) => {
+            setSelectedConnectionId(val);
+            setInFlightConflict(null);
+          }}
           placeholder="Select holder connection..."
         >
           {connections.map((c) => (
@@ -307,6 +410,64 @@ export const ProofTemplatesModal = ({ visible, onClose, connections = [], onRequ
             </Option>
           ))}
         </Select>
+
+        <div
+          style={{
+            marginTop: 14,
+            padding: "10px 12px",
+            borderRadius: 8,
+            border: forceOverride ? "1px solid #FDE68A" : "1px solid #E2E8F0",
+            background: forceOverride ? "#FFFBEB" : "#F8FAFC",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>Override Pending In-Flight Request</div>
+            <div style={{ fontSize: 11.5, color: "#64748b" }}>
+              Pass <code>?force=true</code> if a previous request is still pending on this connection.
+            </div>
+          </div>
+          <Switch
+            checked={forceOverride}
+            onChange={(checked) => {
+              setForceOverride(checked);
+              if (checked) setInFlightConflict(null);
+            }}
+          />
+        </div>
+
+        {inFlightConflict && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginTop: 14 }}
+            message="Proof Request Already In-Flight"
+            description={
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <span>{inFlightConflict.message}</span>
+                {inFlightConflict.data?.pres_ex_id && (
+                  <span style={{ fontSize: 11, fontFamily: "monospace", color: "#64748b" }}>
+                    Exchange ID: {inFlightConflict.data.pres_ex_id} ({inFlightConflict.data.state})
+                  </span>
+                )}
+                <div>
+                  <Button
+                    type="primary"
+                    size="small"
+                    loading={dispatching}
+                    onClick={() => handleDispatch(true)}
+                    style={{ background: "#D97706", borderColor: "#D97706", marginTop: 4 }}
+                  >
+                    Override &amp; Send Anyway (?force=true)
+                  </Button>
+                </div>
+              </div>
+            }
+          />
+        )}
       </Modal>
     </>
   );

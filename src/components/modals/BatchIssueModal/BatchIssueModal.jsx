@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Modal, Form, Select, Button, Input, Space, message, Alert, Divider } from "antd";
 import { PlusOutlined, DeleteOutlined, SendOutlined } from "@ant-design/icons";
 import { issuerApi } from "../../../services/api/index.js";
@@ -6,10 +6,27 @@ import "./BatchIssueModal.css";
 
 const { Option } = Select;
 
-export const BatchIssueModal = ({ visible, onClose, credDefs = [], connections = [], onSuccess }) => {
+export const BatchIssueModal = ({ open, visible, onClose, credDefs = [], connections = [], onSuccess }) => {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [form] = Form.useForm();
   const [submitting, setSubmitting] = useState(false);
   const [selectedCredDef, setSelectedCredDef] = useState(null);
+
+  useEffect(() => {
+    setInternalOpen(isControlledOpen);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   const handleCredDefChange = (credDefId) => {
     const found = credDefs.find((cd) => (cd.id || cd.credDefId) === credDefId);
@@ -49,8 +66,11 @@ export const BatchIssueModal = ({ visible, onClose, credDefs = [], connections =
     <Modal
       className="batch-issue-modal"
       title="Batch Credential Issuance (Multi-Holder Dispatch)"
-      open={visible}
-      onCancel={onClose}
+      open={Boolean(internalOpen && isControlledOpen)}
+      onCancel={handleClose}
+      maskClosable={true}
+      keyboard={true}
+      destroyOnHidden
       footer={null}
     >
       <Alert
@@ -146,7 +166,7 @@ export const BatchIssueModal = ({ visible, onClose, credDefs = [], connections =
         </Form.List>
 
         <Space style={{ display: "flex", justifyContent: "flex-end" }}>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button htmlType="button" onClick={handleClose}>Close</Button>
           <Button
             type="primary"
             htmlType="submit"

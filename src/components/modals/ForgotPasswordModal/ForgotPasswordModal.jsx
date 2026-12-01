@@ -48,6 +48,18 @@ const ForgotPasswordModal = ({ open, onClose }) => {
     onClose();
   };
 
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        handleClose();
+      }
+    };
+    if (open) {
+      window.addEventListener("keydown", handleKeyDown);
+    }
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open]);
+
   const handleSendOtp = async () => {
     if (!email.trim()) {
       setError("Please enter your email");
@@ -129,8 +141,8 @@ const ForgotPasswordModal = ({ open, onClose }) => {
   );
 
   return (
-    <div className="modal-overlay">
-      <div className="fp-modal">
+    <div className="modal-overlay" onClick={handleClose}>
+      <div className="fp-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
             {step === STEP_EMAIL && "Forgot Password"}

@@ -1078,6 +1078,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={!!selectedOfferForReview}
           onCancel={() => setSelectedOfferForReview(null)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           width={680}
           destroyOnHidden
@@ -1217,6 +1219,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={!!selectedProofForReview}
           onCancel={() => setSelectedProofForReview(null)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           width={720}
           destroyOnHidden
@@ -1361,7 +1365,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}>
-                <Button onClick={() => setSelectedProofForReview(null)}>Cancel</Button>
+                <Button onClick={() => setSelectedProofForReview(null)}>Close</Button>
                 <Popconfirm
                   title="Decline this proof request?"
                   description="The requesting organization will be notified that you declined."
@@ -1397,6 +1401,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
           }
           open={isShareProofModalOpen}
           onCancel={() => setIsShareProofModalOpen(false)}
+          maskClosable={true}
+          keyboard={true}
           footer={null}
           destroyOnHidden
         >
@@ -1426,7 +1432,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             </Form.Item>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}>
-              <Button onClick={() => setIsShareProofModalOpen(false)}>Cancel</Button>
+              <Button onClick={() => setIsShareProofModalOpen(false)}>Close</Button>
               <Button type="primary" htmlType="submit" style={{ background: "#2563EB" }}>
                 Deliver Presentation
               </Button>
@@ -1436,13 +1442,15 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
         {/* Modal 4: Inspect Credential Claims */}
         <CredentialDetailsModal
-          visible={!!selectedCredentialForView}
+          open={Boolean(selectedCredentialForView)}
+          visible={Boolean(selectedCredentialForView)}
           onClose={() => setSelectedCredentialForView(null)}
           credential={selectedCredentialForView}
         />
 
         {/* Modal 5: Connection Manager */}
         <ConnectionModal
+          open={isConnectionModalOpen}
           visible={isConnectionModalOpen}
           onClose={() => {
             setIsConnectionModalOpen(false);

@@ -3,39 +3,63 @@ import { Modal, Form, Input, Button, Tag, Alert, Spin, Descriptions } from "antd
 import { EyeOutlined } from "@ant-design/icons";
 import { issuerApi } from "../../../services/api/index.js";
 
-export const IntakePreviewModal = ({ visible, onClose, schema }) => {
+export const IntakePreviewModal = ({ open, visible, onClose, schema }) => {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [intakeConfig, setIntakeConfig] = useState(null);
 
   useEffect(() => {
-    if (visible && schema) {
+    setInternalOpen(isControlledOpen);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
+
+  useEffect(() => {
+    let isMounted = true;
+    if (isControlledOpen && schema) {
       const fetchIntake = async () => {
         setLoading(true);
         const schemaId = schema.id || schema.schema_id || schema.schemaId;
         try {
           const res = await issuerApi.getSchemaIntakeForm(schemaId);
-          setIntakeConfig(res?.data || res);
+          if (isMounted) setIntakeConfig(res?.data || res);
         } catch (err) {
           console.warn("Could not load backend intake config, using schema attrs:", err);
-          setIntakeConfig({
-            schemaId,
-            schemaName: schema.name || schema.schemaName || "Credential Application",
-            fields: (schema.attrNames || schema.attributes || []).map((attr) => ({
-              name: attr,
-              label: attr.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-              type: "string",
-              required: true,
-            })),
-          });
+          if (isMounted) {
+            setIntakeConfig({
+              schemaId,
+              schemaName: schema.name || schema.schemaName || "Credential Application",
+              fields: (schema.attrNames || schema.attributes || []).map((attr) => ({
+                name: attr,
+                label: attr.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+                type: "string",
+                required: true,
+              })),
+            });
+          }
         } finally {
-          setLoading(false);
+          if (isMounted) setLoading(false);
         }
       };
       fetchIntake();
     }
-  }, [visible, schema]);
+    return () => {
+      isMounted = false;
+    };
+  }, [isControlledOpen, schema]);
 
   const fields = intakeConfig?.fields || intakeConfig?.required_holder_attributes || [];
+  const modalOpen = Boolean(internalOpen && isControlledOpen);
 
   return (
     <Modal
@@ -45,11 +69,31 @@ export const IntakePreviewModal = ({ visible, onClose, schema }) => {
           <span>Intake Form Preview: {schema?.name || "Schema"}</span>
         </div>
       }
-      open={visible}
-      onCancel={onClose}
+      open={modalOpen}
+      onCancel={handleClose}
+      onOk={handleClose}
+      maskClosable={true}
+      keyboard={true}
+      destroyOnHidden={true}
+      destroyOnClose={true}
       width={600}
       footer={[
-        <Button key="close" type="primary" onClick={onClose}>
+        <Button
+          key="close-btn"
+          type="default"
+          htmlType="button"
+          onClick={handleClose}
+          style={{ minWidth: 80, cursor: "pointer" }}
+        >
+          Close
+        </Button>,
+        <Button
+          key="done-btn"
+          type="primary"
+          htmlType="button"
+          onClick={handleClose}
+          style={{ minWidth: 80, cursor: "pointer" }}
+        >
           Done
         </Button>,
       ]}

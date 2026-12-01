@@ -3,11 +3,28 @@ import { Modal, Table, Button, Space, Tag, Popconfirm, message, Alert, Spin } fr
 import { SyncOutlined, CloudUploadOutlined, RetweetOutlined } from "@ant-design/icons";
 import { issuerApi } from "../../../services/api/index.js";
 
-export const RevocationManagementModal = ({ visible, onClose, credDefs = [] }) => {
+export const RevocationManagementModal = ({ open, visible, onClose, credDefs = [] }) => {
+  const isControlledOpen = Boolean(open ?? visible);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [registries, setRegistries] = useState([]);
   const [loading, setLoading] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [rotatingId, setRotatingId] = useState(null);
+
+  useEffect(() => {
+    setInternalOpen(isControlledOpen);
+  }, [isControlledOpen]);
+
+  const handleClose = (e) => {
+    if (e) {
+      e?.stopPropagation?.();
+      e?.preventDefault?.();
+    }
+    setInternalOpen(false);
+    if (typeof onClose === "function") {
+      onClose();
+    }
+  };
 
   const fetchRegistries = async () => {
     setLoading(true);
@@ -128,11 +145,15 @@ export const RevocationManagementModal = ({ visible, onClose, credDefs = [] }) =
   return (
     <Modal
       title="Revocation Registry & Zero-Knowledge Accumulators"
-      open={visible}
-      onCancel={onClose}
+      open={Boolean(internalOpen && isControlledOpen)}
+      onCancel={handleClose}
+      onOk={handleClose}
+      maskClosable={true}
+      keyboard={true}
+      destroyOnHidden
       width={780}
       footer={[
-        <Button key="close" onClick={onClose}>
+        <Button key="close" htmlType="button" onClick={handleClose}>
           Close
         </Button>,
         <Button

@@ -779,16 +779,26 @@ const LoginPage = ({ role: propRole, initialMode = "login" }) => {
       }
     }
 
-    // Construct Swagger RegisterRequest payload
+    const cleanPhone = regForm.phone?.trim() || undefined;
+    const cleanFirstName = regForm.first_name?.trim() || undefined;
+    const cleanLastName = regForm.last_name?.trim() || undefined;
+    const cleanFullName = cleanFirstName ? `${cleanFirstName} ${cleanLastName || ""}`.trim() : undefined;
+
+    // Construct Swagger RegisterRequest payload with full phone & identity aliases
     const payload = {
       username: regForm.username.trim(),
       email: regForm.email.trim(),
       password: regForm.password,
       role: activeRole,
       verificationMethod: regForm.verificationMethod || "email",
-      phone: regForm.phone?.trim() || undefined,
-      first_name: regForm.first_name?.trim() || undefined,
-      last_name: regForm.last_name?.trim() || undefined,
+      phone: cleanPhone,
+      contact_phone: cleanPhone,
+      phoneNumber: cleanPhone,
+      contactPhone: cleanPhone,
+      mobile: cleanPhone,
+      first_name: cleanFirstName,
+      last_name: cleanLastName,
+      fullName: cleanFullName,
     };
 
     if (activeRole === "issuer") {
@@ -817,6 +827,37 @@ const LoginPage = ({ role: propRole, initialMode = "login" }) => {
       const res = await register(payload);
       const registeredEmail = regForm.email.trim();
       const newUserId = res?.data?.userId || res?.data?.id || res?.userId || "";
+
+      // Cache registration details in localStorage so Admin Review has access to all submitted contact info
+      if (cleanPhone || cleanFirstName || regForm.organizationName) {
+        try {
+          const cache = JSON.parse(localStorage.getItem("ssi_registered_agents_cache") || "{}");
+          const agentData = {
+            phone: cleanPhone || "",
+            contact_phone: cleanPhone || "",
+            phoneNumber: cleanPhone || "",
+            first_name: cleanFirstName || "",
+            last_name: cleanLastName || "",
+            fullName: cleanFullName || "",
+            organizationName: regForm.organizationName?.trim() || "",
+            organizationType: regForm.organizationType || "",
+            CredentialIssuerDomain: regForm.CredentialIssuerDomain || "",
+            regionState: regForm.regionState?.trim() || "",
+            regionCity: regForm.regionCity?.trim() || "",
+            email: registeredEmail,
+            username: regForm.username.trim(),
+            role: activeRole,
+          };
+          cache[regForm.username.trim().toLowerCase()] = agentData;
+          cache[registeredEmail.toLowerCase()] = agentData;
+          if (newUserId) {
+            cache[newUserId] = agentData;
+          }
+          localStorage.setItem("ssi_registered_agents_cache", JSON.stringify(cache));
+        } catch (e) {
+          console.warn("Could not cache agent registration in localStorage:", e);
+        }
+      }
 
       setRegSuccess(
         res?.message ||
