@@ -2887,28 +2887,144 @@ export const verifierService = {
 export const adminService = {
   getUsers: async (filters) => {
     try {
-      const res = await adminApi.getUsers(filters);
-      const rawUsers = Array.isArray(res?.data)
-        ? res.data
-        : Array.isArray(res?.data?.users)
-          ? res.data.users
-          : Array.isArray(res)
-            ? res
-            : [];
+      const [res, regsRes] = await Promise.all([
+        adminApi.getUsers(filters),
+        adminApi.getAllRegistrations(filters).catch(() => null),
+      ]);
+
+      const extractUserArray = (payload) => {
+        if (Array.isArray(payload)) return payload;
+        if (Array.isArray(payload?.data)) return payload.data;
+        if (Array.isArray(payload?.data?.users)) return payload.data.users;
+        if (Array.isArray(payload?.data?.registrations)) return payload.data.registrations;
+        if (Array.isArray(payload?.data?.results)) return payload.data.results;
+        if (Array.isArray(payload?.data?.items)) return payload.data.items;
+        if (Array.isArray(payload?.users)) return payload.users;
+        if (Array.isArray(payload?.registrations)) return payload.registrations;
+        if (Array.isArray(payload?.results)) return payload.results;
+        return [];
+      };
+
+      const rawUsers = extractUserArray(res);
+      const rawRegs = extractUserArray(regsRes);
+
+      const regById = new Map();
+      const regByEmail = new Map();
+      const regByUsername = new Map();
+      rawRegs.forEach((r) => {
+        if (!r || typeof r !== "object") return;
+        const rid = r.userId || r.id || r._id;
+        if (rid) regById.set(String(rid), r);
+        if (r.email) regByEmail.set(String(r.email).toLowerCase(), r);
+        if (r.username) regByUsername.set(String(r.username).toLowerCase(), r);
+      });
+
+      let localCache = {};
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          localCache = JSON.parse(window.localStorage.getItem("ssi_registered_agents_cache") || "{}");
+        }
+      } catch {}
+
       const normalized = rawUsers.map((u) => {
-        const isEmailVerified = Boolean(
+        const uid = u.userId || u.id || u._id;
+        const reg =
+          (uid && regById.get(String(uid))) ||
+          (u.email && regByEmail.get(String(u.email).toLowerCase())) ||
+          (u.username && regByUsername.get(String(u.username).toLowerCase())) ||
+          null;
+
+        const pd = {
+          ...(reg?.profileDetails || reg?.profile || {}),
+          ...(u.profileDetails || u.profile || {}),
+        };
+
+        const cachedData =
+          (u.username && localCache[String(u.username).toLowerCase()]) ||
+          (u.email && localCache[String(u.email).toLowerCase()]) ||
+          (uid && localCache[String(uid)]) ||
+          {};
+
+        const approvedAt = u.approvedAt || u.approved_at || reg?.approvedAt || reg?.approved_at || null;
+        const tenantId = u.tenantId || u.tenant_id || reg?.tenantId || reg?.tenant_id || null;
+        const walletId = u.walletId || u.wallet_id || reg?.walletId || reg?.wallet_id || null;
+        const did = u.did || u.publicDid || reg?.did || reg?.publicDid || null;
+
+        const explicitIsActive = u.isActive ?? u.is_active ?? reg?.isActive ?? reg?.is_active;
+        const explicitStatus = String(u.status || reg?.status || "").toLowerCase();
+        const displayStatus = String(u.display_status || reg?.display_status || "").toUpperCase();
+
+        let regStatus = String(
+          u.registrationStatus ||
+          u.registration_status ||
+          reg?.registrationStatus ||
+          reg?.registration_status ||
+          ""
+        ).toUpperCase();
+
+        if (!regStatus && (displayStatus === "APPROVED" || displayStatus === "ACTIVE")) {
+          regStatus = "APPROVED";
+        }
+        if (!regStatus && (approvedAt || tenantId || walletId || did)) {
+          regStatus = "APPROVED";
+        }
+        if (
+          !regStatus &&
+          (explicitStatus === "active" ||
+            explicitStatus === "approved" ||
+            explicitIsActive === true ||
+            String(u.role || "").toLowerCase() === "admin")
+        ) {
+          regStatus = "APPROVED";
+        }
+
+        let status;
+        if (
+          explicitStatus === "suspended" ||
+          explicitStatus === "disabled" ||
+          explicitStatus === "inactive" ||
+          displayStatus === "SUSPENDED"
+        ) {
+          status = "suspended";
+        } else if (
+          regStatus === "REJECTED" ||
+          explicitStatus === "rejected" ||
+          explicitStatus === "denied" ||
+          displayStatus === "REJECTED"
+        ) {
+          status = "rejected";
+        } else if (regStatus === "APPROVED" || regStatus === "REGISTERED") {
+          status = explicitIsActive === false ? "suspended" : "active";
+        } else if (regStatus) {
+          status = "pending";
+        } else if (
+          explicitStatus === "active" ||
+          explicitStatus === "approved" ||
+          explicitIsActive === true
+        ) {
+          status = "active";
+        } else {
+          status = "pending";
+        }
+
+        const rawEmailVerified =
           u.emailVerified ??
           u.isEmailVerified ??
           u.email_verified ??
           u.verificationData?.emailVerified ??
           u.verificationData?.email_verified ??
-          false
-        );
-        const regStatus = (u.registrationStatus || u.registration_status || "").toUpperCase();
-        let status = (u.status || (u.isActive ? "active" : "pending")).toLowerCase();
-        if (regStatus && regStatus !== "APPROVED" && regStatus !== "REGISTERED") {
-          status = "pending";
-        }
+          pd.emailVerified ??
+          pd.email_verified ??
+          reg?.emailVerified ??
+          reg?.isEmailVerified ??
+          reg?.email_verified ??
+          reg?.verificationData?.emailVerified ??
+          reg?.verificationData?.email_verified;
+
+        const isEmailVerified =
+          rawEmailVerified !== undefined && rawEmailVerified !== null
+            ? Boolean(rawEmailVerified)
+            : regStatus === "APPROVED" || regStatus === "REGISTERED" || status === "active";
 
         const phoneVal =
           u.phone ||
@@ -2921,24 +3037,60 @@ export const adminService = {
           u.contactNumber ||
           u.verificationData?.phone ||
           u.verificationData?.phoneNumber ||
-          u.profile?.phone ||
+          pd.phone ||
+          pd.contactPhone ||
+          reg?.phone ||
+          cachedData.phone ||
+          cachedData.contact_phone ||
           "";
 
+        const fullName =
+          u.fullName ||
+          u.full_name ||
+          u.display_name ||
+          (u.first_name ? `${u.first_name} ${u.last_name || ""}`.trim() : "") ||
+          (pd.first_name ? `${pd.first_name} ${pd.last_name || ""}`.trim() : "") ||
+          (reg?.first_name ? `${reg.first_name} ${reg.last_name || ""}`.trim() : "") ||
+          reg?.fullName ||
+          u.contact_name ||
+          cachedData.fullName ||
+          "";
+
+        const organization =
+          u.organizationName ||
+          u.organization_name ||
+          u.organization ||
+          pd.organizationName ||
+          pd.organization_name ||
+          pd.organization ||
+          pd.institutionOrOrganization ||
+          u.institutionOrOrganization ||
+          reg?.organizationName ||
+          reg?.organization_name ||
+          reg?.organization ||
+          cachedData.organizationName ||
+          "CDAC Enclave";
+
         return {
+          ...reg,
           ...u,
           id: u.id || u._id || u.userId,
           userId: u.userId || u.id || u._id,
           username: u.username || u.email,
           email: u.email || u.username,
-          contact_name: u.fullName || u.contact_name || u.username,
-          organization: u.organizationName || u.organization || "CDAC Enclave",
+          contact_name: fullName || u.username,
+          organization,
           phone: phoneVal,
           contact_phone: phoneVal,
-          role: u.role || "user",
+          role: u.role || reg?.role || "user",
+          approvedAt,
+          tenantId,
+          walletId,
+          did,
           registrationStatus: regStatus || (status === "active" ? "APPROVED" : "PENDING"),
           emailVerified: isEmailVerified,
           status,
-          createdAt: u.createdAt || u.created_at || new Date().toISOString(),
+          createdAt: u.createdAt || u.created_at || reg?.createdAt || new Date().toISOString(),
         };
       });
       return { success: true, data: normalized };
@@ -2972,8 +3124,14 @@ export const adminService = {
   },
 
   updateUserStatus: async (id, status, extraRecord) => {
-    // If activating or approving, use the official approve endpoint (POST /api/v1/admin/registrations/{userId}/approve)
-    if (status === "active" || status === "approved") {
+    const regSt = String(extraRecord?.registrationStatus || "").toUpperCase();
+    const isAlreadyApproved =
+      regSt === "APPROVED" ||
+      regSt === "REGISTERED" ||
+      Boolean(extraRecord?.approvedAt);
+
+    // If activating or approving a new/pending user, use the official approve endpoint (POST /api/v1/admin/registrations/{userId}/approve)
+    if ((status === "active" || status === "approved") && !isAlreadyApproved) {
       const rawTenant =
         (extraRecord && (extraRecord.organization || extraRecord.tenant_name || extraRecord.username)) ||
         "subwallet";
@@ -2993,7 +3151,8 @@ export const adminService = {
 
     const payload = {
       status,
-      isActive: false,
+      isActive: status === "active" || status === "approved",
+      alreadyApproved: isAlreadyApproved,
     };
     const res = await adminApi.updateUserStatus(id, payload);
     return res;
@@ -3166,12 +3325,22 @@ export const adminService = {
           emailVerified: isEmailVerified,
           verificationMethod: item.verificationMethod || item.verificationData?.verificationMethod || "email",
           state:
-            item.registrationStatus === "APPROVED" || item.status === "approved"
+            item.registrationStatus === "APPROVED" ||
+            item.registration_status === "APPROVED" ||
+            item.status === "approved" ||
+            Boolean(item.approvedAt)
               ? "approved"
-              : item.registrationStatus === "REJECTED" || item.status === "rejected"
+              : item.registrationStatus === "REJECTED" ||
+                  item.registration_status === "REJECTED" ||
+                  item.status === "rejected"
                 ? "denied"
                 : "pending",
-          provisioning_status: item.registrationStatus === "APPROVED" ? "completed" : "pending",
+          provisioning_status:
+            item.registrationStatus === "APPROVED" ||
+            item.registration_status === "APPROVED" ||
+            Boolean(item.approvedAt)
+              ? "completed"
+              : "pending",
           created_at: item.createdAt || item.created_at || new Date().toISOString(),
           state_notes: item.state_notes || item.rejectionReason || "Awaiting Governance Review",
           raw: item,

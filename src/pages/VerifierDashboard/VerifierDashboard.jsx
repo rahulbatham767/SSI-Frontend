@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Table,
@@ -20,6 +20,7 @@ import {
   Alert,
   Empty,
   Switch,
+  Spin,
 } from "antd";
 import {
   SafetyCertificateOutlined,
@@ -44,12 +45,15 @@ import {
   SendOutlined,
   SyncOutlined,
   LoadingOutlined,
+  BankOutlined,
+  DownOutlined,
+  RightOutlined,
 } from "@ant-design/icons";
 import DashboardLayout from "../../layouts/DashboardLayout/DashboardLayout";
 import StatCard from "../../components/cards/StatCard/StatCard";
 import ConnectionModal from "../../components/modals/ConnectionModal/ConnectionModal";
 import ProofTemplatesModal from "../../components/modals/ProofTemplatesModal/ProofTemplatesModal";
-import { verifierApi } from "../../services/api/index.js";
+import { verifierApi, directoryApi } from "../../services/api/index.js";
 import {
   verifierService,
   extractAllDisclosedClaims,
@@ -242,6 +246,174 @@ export const getPredicateResults = (record) => {
   return results;
 };
 
+const cleanDidValue = (did = "") =>
+  String(did || "")
+    .trim()
+    .replace(/^did:(sov|indy):([^:]+:)?/i, "");
+
+const buildDirectoryLookup = (directoryPayload) => {
+  const rawList =
+    directoryPayload?.data?.results ||
+    directoryPayload?.data?.issuers ||
+    directoryPayload?.data ||
+    directoryPayload?.results ||
+    directoryPayload?.issuers ||
+    (Array.isArray(directoryPayload) ? directoryPayload : []);
+
+  const byId = new Map();
+  const byDid = new Map();
+  const bySchemaKey = new Map();
+
+  if (!Array.isArray(rawList)) return { byId, byDid, bySchemaKey };
+
+  rawList.forEach((issuer) => {
+    if (!issuer || typeof issuer !== "object") return;
+    const orgName =
+      issuer.organizationName || issuer.organization || issuer.name || issuer.username || "";
+    const did = issuer.did || issuer.publicDid || issuer.issuerDid || "";
+    const cleanDid = cleanDidValue(did);
+    const info = {
+      issuerId: issuer.id || issuer.userId || "",
+      issuerName: orgName,
+      issuerDid: did,
+      cleanDid,
+      issuerDomain: issuer.CredentialIssuerDomain || issuer.domain || issuer.sector || "",
+    };
+
+    if (info.issuerId) byId.set(String(info.issuerId), info);
+    if (cleanDid) byDid.set(cleanDid, info);
+    if (did) byDid.set(String(did), info);
+
+    const pubSchemas = issuer.publicSchemas || issuer.schemas || [];
+    if (Array.isArray(pubSchemas)) {
+      pubSchemas.forEach((ps) => {
+        if (typeof ps === "string") {
+          bySchemaKey.set(ps, info);
+        } else if (ps && typeof ps === "object") {
+          const sid = ps.schemaId || ps.schema_id || ps.id;
+          const sname = ps.schemaName || ps.schema_name || ps.name;
+          const sver = ps.version || "1.0";
+          if (sid) bySchemaKey.set(String(sid), info);
+          if (sname) bySchemaKey.set(`${sname}:${sver}`, info);
+        }
+      });
+    }
+  });
+
+  return { byId, byDid, bySchemaKey };
+};
+
+const normalizeCatalogSchema = (raw = {}, directoryLookup = null) => {
+  const schemaId = raw.schemaId || raw.schema_id || raw.id || "";
+  const rawAttributes =
+    (Array.isArray(raw.attributes) && raw.attributes) ||
+    (Array.isArray(raw.attrNames) && raw.attrNames) ||
+    (Array.isArray(raw.attr_names) && raw.attr_names) ||
+    [];
+  const attributes = rawAttributes
+    .map((a) => (typeof a === "object" ? a.name || a.attribute : a))
+    .filter(Boolean);
+  const rawCredDefs =
+    (Array.isArray(raw.credentialDefinitions) && raw.credentialDefinitions) ||
+    (Array.isArray(raw.credential_definitions) && raw.credential_definitions) ||
+    (Array.isArray(raw.credDefs) && raw.credDefs) ||
+    [];
+  let credentialDefinitions = rawCredDefs
+    .map((cd) => {
+      if (typeof cd === "string") return { credDefId: cd, tag: "" };
+      return {
+        credDefId: cd.credDefId || cd.cred_def_id || cd.id || "",
+        tag: cd.tag || "",
+      };
+    })
+    .filter((cd) => cd.credDefId);
+  if (credentialDefinitions.length === 0 && (raw.credDefId || raw.cred_def_id)) {
+    credentialDefinitions = [
+      {
+        credDefId: raw.credDefId || raw.cred_def_id,
+        tag: raw.tag || "default",
+      },
+    ];
+  }
+
+  const parts = schemaId.split(":");
+  const schemaName = raw.schemaName || raw.schema_name || raw.name || parts[2] || "Schema";
+  const version = raw.version || raw.schemaVersion || raw.schema_version || parts[3] || "1.0";
+
+  const rawIssuerId =
+    raw.issuer?.id || raw.issuer?.userId || raw.issuerId || raw.issuer_id || "";
+  const credDefDid = credentialDefinitions[0]?.credDefId?.includes(":")
+    ? credentialDefinitions[0].credDefId.split(":")[0]
+    : "";
+  const rawIssuerDid =
+    raw.issuer?.did ||
+    raw.issuer?.publicDid ||
+    raw.issuerDid ||
+    raw.issuer_did ||
+    raw.authorDid ||
+    raw.author_did ||
+    (parts.length >= 4 ? parts[0] : "") ||
+    credDefDid ||
+    "";
+  const cleanIssuerDid = cleanDidValue(rawIssuerDid);
+
+  const dirMatch =
+    (rawIssuerId && directoryLookup?.byId?.get(String(rawIssuerId))) ||
+    (cleanIssuerDid && directoryLookup?.byDid?.get(cleanIssuerDid)) ||
+    (rawIssuerDid && directoryLookup?.byDid?.get(String(rawIssuerDid))) ||
+    (schemaId && directoryLookup?.bySchemaKey?.get(String(schemaId))) ||
+    directoryLookup?.bySchemaKey?.get(`${schemaName}:${version}`) ||
+    null;
+
+  const resolvedIssuerId = rawIssuerId || dirMatch?.issuerId || "";
+  const resolvedIssuerDid = rawIssuerDid || dirMatch?.issuerDid || "";
+  const resolvedCleanDid = cleanIssuerDid || dirMatch?.cleanDid || "";
+  const resolvedIssuerName =
+    raw.issuer?.organizationName ||
+    raw.issuer?.organization ||
+    raw.issuer?.name ||
+    raw.issuer?.username ||
+    raw.issuer_name ||
+    raw.issuerName ||
+    raw.organizationName ||
+    raw.organization ||
+    dirMatch?.issuerName ||
+    "";
+  const resolvedDomain =
+    raw.issuer?.CredentialIssuerDomain ||
+    raw.issuer?.domain ||
+    raw.issuer?.sector ||
+    raw.issuerDomain ||
+    raw.issuer_domain ||
+    dirMatch?.issuerDomain ||
+    "";
+
+  return {
+    schemaId,
+    schemaName,
+    version,
+    attributes,
+    issuerId: resolvedIssuerId,
+    issuerDid: resolvedIssuerDid || resolvedCleanDid,
+    cleanIssuerDid: resolvedCleanDid,
+    issuerName: resolvedIssuerName,
+    issuerDomain: resolvedDomain,
+    credentialDefinitions,
+  };
+};
+
+const extractCatalogList = (payload) => {
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.data)) return payload.data;
+  if (payload.data && Array.isArray(payload.data.results)) return payload.data.results;
+  if (payload.data && Array.isArray(payload.data.schemas)) return payload.data.schemas;
+  if (payload.data && Array.isArray(payload.data.data)) return payload.data.data;
+  if (Array.isArray(payload.results)) return payload.results;
+  if (Array.isArray(payload.schemas)) return payload.schemas;
+  return [];
+};
+
 const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -276,9 +448,12 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const [customAttribute, setCustomAttribute] = useState("");
   const [catalogSchemas, setCatalogSchemas] = useState([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState("");
   const [selectedCatalogSchemaId, setSelectedCatalogSchemaId] = useState(null);
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [expandedIssuerKeys, setExpandedIssuerKeys] = useState([]);
+  const catalogLoadingRef = useRef(false);
+  const catalogLoadedRef = useRef(false);
   const [predicateEnabled, setPredicateEnabled] = useState(false);
   const [predicateAttr, setPredicateAttr] = useState("age");
   const [predicateOp, setPredicateOp] = useState(">=");
@@ -315,6 +490,82 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     }
   };
 
+  const loadCredentialCatalog = useCallback(async (force = false) => {
+    if (catalogLoadingRef.current || (catalogLoadedRef.current && !force)) return;
+    catalogLoadingRef.current = true;
+    setCatalogLoading(true);
+    setCatalogError("");
+    try {
+      const [res, dirRes] = await Promise.all([
+        verifierService.getCatalog({ source: "all" }),
+        directoryApi.getIssuers().catch(() => null),
+      ]);
+      const directoryLookup = buildDirectoryLookup(dirRes);
+      const list = extractCatalogList(res)
+        .map((item) => normalizeCatalogSchema(item, directoryLookup))
+        .filter((s) => s.schemaId || s.schemaName);
+
+      // Propagate known issuer names across sibling schemas sharing the same DID or issuerId
+      const didMetadataMap = new Map();
+      list.forEach((item) => {
+        if (!item.issuerName) return;
+        if (item.cleanIssuerDid && !didMetadataMap.has(item.cleanIssuerDid)) {
+          didMetadataMap.set(item.cleanIssuerDid, {
+            issuerName: item.issuerName,
+            issuerDomain: item.issuerDomain,
+            issuerId: item.issuerId,
+            issuerDid: item.issuerDid,
+          });
+        }
+      });
+
+      const enriched = list.map((item) => {
+        const siblingMeta =
+          !item.issuerName && item.cleanIssuerDid
+            ? didMetadataMap.get(item.cleanIssuerDid)
+            : null;
+        const issuerName =
+          item.issuerName ||
+          siblingMeta?.issuerName ||
+          (item.cleanIssuerDid
+            ? `Issuer (${item.cleanIssuerDid.slice(0, 8)}...${item.cleanIssuerDid.slice(-4)})`
+            : "Network Ledger Issuer");
+        const issuerDomain = item.issuerDomain || siblingMeta?.issuerDomain || "";
+        const issuerId = item.issuerId || siblingMeta?.issuerId || "";
+        const issuerKey =
+          item.cleanIssuerDid ||
+          issuerId ||
+          issuerName.toLowerCase() ||
+          "network-ledger";
+
+        return {
+          ...item,
+          issuerId,
+          issuerName,
+          issuerDomain,
+          issuerKey,
+          isNamedIssuer: Boolean(item.issuerName || siblingMeta?.issuerName),
+        };
+      });
+
+      const seen = new Set();
+      const unique = enriched.filter((s) => {
+        const key = s.schemaId || `${s.issuerKey}:${s.schemaName}:${s.version}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      setCatalogSchemas(unique);
+      catalogLoadedRef.current = true;
+    } catch (err) {
+      setCatalogError(err?.message || "Failed to load credential catalog");
+      setCatalogSchemas([]);
+    } finally {
+      catalogLoadingRef.current = false;
+      setCatalogLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
     const fetchInitialData = async () => {
@@ -339,84 +590,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     return () => {
       isMounted = false;
     };
-  }, []);
-
-  const normalizeCatalogSchema = (raw = {}) => {
-    const schemaId = raw.schemaId || raw.schema_id || raw.id || "";
-    const rawAttributes =
-      (Array.isArray(raw.attributes) && raw.attributes) ||
-      (Array.isArray(raw.attrNames) && raw.attrNames) ||
-      (Array.isArray(raw.attr_names) && raw.attr_names) ||
-      [];
-    const attributes = rawAttributes
-      .map((a) => (typeof a === "object" ? a.name || a.attribute : a))
-      .filter(Boolean);
-    const rawCredDefs =
-      (Array.isArray(raw.credentialDefinitions) && raw.credentialDefinitions) ||
-      (Array.isArray(raw.credential_definitions) && raw.credential_definitions) ||
-      [];
-    const credentialDefinitions = rawCredDefs
-      .map((cd) => {
-        if (typeof cd === "string") return { credDefId: cd, tag: "" };
-        return {
-          credDefId: cd.credDefId || cd.cred_def_id || cd.id || "",
-          tag: cd.tag || "",
-        };
-      })
-      .filter((cd) => cd.credDefId);
-    const parts = schemaId.split(":");
-    return {
-      schemaId,
-      schemaName: raw.schemaName || raw.schema_name || raw.name || parts[2] || "Schema",
-      version: raw.version || parts[3] || "1.0",
-      attributes,
-      issuerName:
-        raw.issuer?.organizationName ||
-        raw.issuer?.name ||
-        raw.issuer_name ||
-        raw.issuerName ||
-        "",
-      credentialDefinitions,
-    };
-  };
-
-  const extractCatalogList = (payload) => {
-    if (!payload) return [];
-    if (Array.isArray(payload)) return payload;
-    if (Array.isArray(payload.data)) return payload.data;
-    if (payload.data && Array.isArray(payload.data.results)) return payload.data.results;
-    if (payload.data && Array.isArray(payload.data.schemas)) return payload.data.schemas;
-    if (payload.data && Array.isArray(payload.data.data)) return payload.data.data;
-    if (Array.isArray(payload.results)) return payload.results;
-    if (Array.isArray(payload.schemas)) return payload.schemas;
-    return [];
-  };
-
-  const loadCredentialCatalog = async (force = false) => {
-    if (catalogLoading || (catalogLoaded && !force)) return;
-    setCatalogLoading(true);
-    setCatalogError("");
-    try {
-      const res = await verifierService.getCatalog({ source: "all" });
-      const list = extractCatalogList(res)
-        .map(normalizeCatalogSchema)
-        .filter((s) => s.schemaId || s.schemaName);
-      const seen = new Set();
-      const unique = list.filter((s) => {
-        const key = s.schemaId || `${s.schemaName}:${s.version}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      setCatalogSchemas(unique);
-      setCatalogLoaded(true);
-    } catch (err) {
-      setCatalogError(err?.message || "Failed to load credential catalog");
-      setCatalogSchemas([]);
-    } finally {
-      setCatalogLoading(false);
-    }
-  };
+  }, [loadCredentialCatalog]);
 
   const handleRequestModeChange = (mode) => {
     setRequestMode(mode);
@@ -466,6 +640,14 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     setRequestedAttributes((prev) => prev.filter((a) => a.source !== "catalog"));
   };
 
+  const toggleIssuerDropdown = (issuerKey) => {
+    setExpandedIssuerKeys((prev) =>
+      prev.includes(issuerKey)
+        ? prev.filter((k) => k !== issuerKey)
+        : [...prev, issuerKey]
+    );
+  };
+
   const selectAllCatalogAttributes = () => {
     const schema = catalogSchemas.find((s) => s.schemaId === selectedCatalogSchemaId);
     if (!schema) return;
@@ -495,6 +677,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     setRequestedAttributes([]);
     setCustomAttribute("");
     setSelectedCatalogSchemaId(null);
+    setCatalogSearch("");
+    setExpandedIssuerKeys([]);
     setPredicateEnabled(false);
     setPredicateAttr("age");
     setPredicateOp(">=");
@@ -537,6 +721,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         setRequestedAttributes([]);
         setCustomAttribute("");
         setSelectedCatalogSchemaId(null);
+        setCatalogSearch("");
+        setExpandedIssuerKeys([]);
         setPredicateEnabled(false);
         setHasRestrictions(false);
         setRestrictionIssuerDid("");
@@ -1335,6 +1521,70 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const selectedCatalogSchema =
     catalogSchemas.find((s) => s.schemaId === selectedCatalogSchemaId) || null;
 
+  const catalogIssuerGroups = useMemo(() => {
+    const groupsMap = new Map();
+    catalogSchemas.forEach((schema) => {
+      const key = schema.issuerKey || schema.cleanIssuerDid || schema.issuerId || "network-ledger";
+      if (!groupsMap.has(key)) {
+        groupsMap.set(key, {
+          key,
+          issuerName: schema.issuerName || "Network Ledger Issuer",
+          issuerDid: schema.issuerDid || schema.cleanIssuerDid || "",
+          issuerDomain: schema.issuerDomain || "",
+          isNamedIssuer: Boolean(schema.isNamedIssuer),
+          schemas: [],
+        });
+      }
+      const grp = groupsMap.get(key);
+      if (schema.isNamedIssuer && !grp.isNamedIssuer) {
+        grp.issuerName = schema.issuerName;
+        grp.isNamedIssuer = true;
+      }
+      if (!grp.issuerDomain && schema.issuerDomain) {
+        grp.issuerDomain = schema.issuerDomain;
+      }
+      grp.schemas.push(schema);
+    });
+
+    return Array.from(groupsMap.values())
+      .map((grp) => ({
+        ...grp,
+        schemas: [...grp.schemas].sort((a, b) =>
+          String(a.schemaName || "").localeCompare(String(b.schemaName || ""))
+        ),
+      }))
+      .sort((a, b) => {
+        if (a.isNamedIssuer !== b.isNamedIssuer) return a.isNamedIssuer ? -1 : 1;
+        return String(a.issuerName || "").localeCompare(String(b.issuerName || ""));
+      });
+  }, [catalogSchemas]);
+
+  const filteredCatalogIssuerGroups = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    if (!q) return catalogIssuerGroups;
+
+    return catalogIssuerGroups
+      .map((grp) => {
+        const issuerMatches =
+          (grp.issuerName || "").toLowerCase().includes(q) ||
+          (grp.issuerDid || "").toLowerCase().includes(q) ||
+          (grp.issuerDomain || "").toLowerCase().includes(q);
+        if (issuerMatches) {
+          return { ...grp, visibleSchemas: grp.schemas };
+        }
+        const matchingSchemas = grp.schemas.filter(
+          (s) =>
+            (s.schemaName || "").toLowerCase().includes(q) ||
+            (s.schemaId || "").toLowerCase().includes(q) ||
+            (s.version || "").toLowerCase().includes(q) ||
+            (s.attributes || []).some((attr) => String(attr).toLowerCase().includes(q))
+        );
+        if (matchingSchemas.length === 0) return null;
+        return { ...grp, visibleSchemas: matchingSchemas };
+      })
+      .filter(Boolean);
+  }, [catalogIssuerGroups, catalogSearch]);
+
   return (
     <DashboardLayout title={tabTitles[activeTab] || "Verifier Portal"} role="verifier" actions={didBadgeAction}>
       <div className="verifier-dashboard animate-in">
@@ -1909,32 +2159,40 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               </div>
             </div>
 
-            {/* 2b. Credential Catalog picker */}
+            {/* 2b. Credential Catalog picker (Issuers -> Schemas dropdown) */}
             {requestMode === "catalog" && (
               <div style={{ marginBottom: 16 }}>
-                <label style={{ display: "block", marginBottom: 6, fontWeight: 600, fontSize: 13 }}>
-                  Credential Catalog Schema:
-                </label>
-                <Select
-                  showSearch
+                <div className="catalog-browser-header">
+                  <div>
+                    <label style={{ fontWeight: 600, fontSize: 13, margin: 0 }}>
+                      Credential Catalog (By Issuer):
+                    </label>
+                    {!catalogLoading && catalogSchemas.length > 0 && (
+                      <span className="catalog-browser-summary">
+                        {catalogIssuerGroups.length}{" "}
+                        {catalogIssuerGroups.length === 1 ? "issuer" : "issuers"} •{" "}
+                        {catalogSchemas.length}{" "}
+                        {catalogSchemas.length === 1 ? "schema" : "schemas"}
+                      </span>
+                    )}
+                  </div>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<SyncOutlined spin={catalogLoading} />}
+                    onClick={() => loadCredentialCatalog(true)}
+                  >
+                    Refresh
+                  </Button>
+                </div>
+
+                <Input
+                  prefix={<SearchOutlined style={{ color: "#94a3b8" }} />}
+                  placeholder="Search issuer, DID, schema name, or attribute..."
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
                   allowClear
-                  loading={catalogLoading}
-                  placeholder={
-                    catalogLoading
-                      ? "Loading credential catalog..."
-                      : "Select a schema from the catalog"
-                  }
-                  value={selectedCatalogSchemaId || undefined}
-                  onChange={handleCatalogSchemaChange}
-                  optionFilterProp="label"
-                  notFoundContent={
-                    catalogLoading ? "Loading..." : catalogError || "No schemas found"
-                  }
-                  options={catalogSchemas.map((s) => ({
-                    value: s.schemaId,
-                    label: `${s.schemaName} (v${s.version})${s.issuerName ? ` — ${s.issuerName}` : ""}`,
-                  }))}
-                  style={{ width: "100%" }}
+                  style={{ marginBottom: 10 }}
                 />
 
                 {catalogError && !catalogLoading && (
@@ -1942,9 +2200,153 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                     type="warning"
                     showIcon
                     message={catalogError}
-                    style={{ marginTop: 8 }}
+                    style={{ marginBottom: 10 }}
                   />
                 )}
+
+                <div className="catalog-issuer-list">
+                  {catalogLoading && catalogSchemas.length === 0 ? (
+                    <div className="catalog-issuer-empty">
+                      <Spin size="small" />
+                      <span>Loading issuers and ledger schemas...</span>
+                    </div>
+                  ) : filteredCatalogIssuerGroups.length === 0 ? (
+                    <div className="catalog-issuer-empty">
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={
+                          catalogSearch.trim()
+                            ? "No issuers or schemas match your search"
+                            : "No issuers or schemas found in the catalog"
+                        }
+                      />
+                    </div>
+                  ) : (
+                    filteredCatalogIssuerGroups.map((grp) => {
+                      const isExpanded =
+                        Boolean(catalogSearch.trim()) ||
+                        expandedIssuerKeys.includes(grp.key);
+                      const schemasToShow = grp.visibleSchemas || grp.schemas;
+                      const hasSelectedSchema = grp.schemas.some(
+                        (s) => s.schemaId === selectedCatalogSchemaId
+                      );
+                      const countText =
+                        catalogSearch.trim() && schemasToShow.length !== grp.schemas.length
+                          ? `${schemasToShow.length} of ${grp.schemas.length} schemas`
+                          : `${grp.schemas.length} ${grp.schemas.length === 1 ? "schema" : "schemas"}`;
+
+                      return (
+                        <div
+                          key={grp.key}
+                          className={`catalog-issuer-group${
+                            isExpanded ? " is-expanded" : ""
+                          }${hasSelectedSchema ? " has-selected" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="catalog-issuer-trigger"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleIssuerDropdown(grp.key)}
+                          >
+                            <div className="catalog-issuer-left">
+                              <span className="catalog-issuer-avatar">
+                                <BankOutlined />
+                              </span>
+                              <div className="catalog-issuer-meta">
+                                <div className="catalog-issuer-name">
+                                  <span>{grp.issuerName}</span>
+                                  {hasSelectedSchema && (
+                                    <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 10.5 }}>
+                                      Active
+                                    </Tag>
+                                  )}
+                                </div>
+                                {(grp.issuerDid || grp.issuerDomain) && (
+                                  <div className="catalog-issuer-sub">
+                                    {grp.issuerDid ? (
+                                      <span className="catalog-issuer-did" title={grp.issuerDid}>
+                                        {grp.issuerDid}
+                                      </span>
+                                    ) : null}
+                                    {grp.issuerDid && grp.issuerDomain ? " • " : ""}
+                                    {grp.issuerDomain || ""}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="catalog-issuer-right">
+                              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                                {countText}
+                              </Tag>
+                              <span className="catalog-issuer-chevron">
+                                {isExpanded ? <DownOutlined /> : <RightOutlined />}
+                              </span>
+                            </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="catalog-issuer-schemas">
+                              {schemasToShow.map((schema) => {
+                                const isSelected = selectedCatalogSchemaId === schema.schemaId;
+                                const attrPreview =
+                                  schema.attributes.length > 0
+                                    ? schema.attributes.slice(0, 4).join(", ") +
+                                      (schema.attributes.length > 4
+                                        ? ` +${schema.attributes.length - 4} more`
+                                        : "")
+                                    : "No listed attributes";
+
+                                return (
+                                  <button
+                                    key={schema.schemaId || `${grp.key}:${schema.schemaName}:${schema.version}`}
+                                    type="button"
+                                    className={`catalog-schema-option${
+                                      isSelected ? " is-selected" : ""
+                                    }`}
+                                    onClick={() => handleCatalogSchemaChange(schema.schemaId)}
+                                  >
+                                    <div className="catalog-schema-info">
+                                      <div className="catalog-schema-title-row">
+                                        <span className="catalog-schema-name">
+                                          {schema.schemaName}
+                                        </span>
+                                        <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                                          v{schema.version}
+                                        </Tag>
+                                        <Tag color="geekblue" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                                          {schema.attributes.length}{" "}
+                                          {schema.attributes.length === 1 ? "attr" : "attrs"}
+                                        </Tag>
+                                      </div>
+                                      <div className="catalog-schema-attrs-preview">
+                                        {attrPreview}
+                                      </div>
+                                    </div>
+                                    <div className="catalog-schema-action">
+                                      {isSelected ? (
+                                        <Tag
+                                          color="blue"
+                                          icon={<CheckCircleOutlined />}
+                                          style={{ marginInlineEnd: 0 }}
+                                        >
+                                          Selected
+                                        </Tag>
+                                      ) : (
+                                        <span className="catalog-schema-pick-hint">
+                                          Select
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
 
                 {selectedCatalogSchema && (
                   <div
@@ -1991,7 +2393,16 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                           style={{ padding: 0 }}
                           onClick={clearCatalogAttributes}
                         >
-                          Clear
+                          Clear Attrs
+                        </Button>
+                        <Button
+                          size="small"
+                          type="link"
+                          danger
+                          style={{ padding: 0 }}
+                          onClick={() => handleCatalogSchemaChange(null)}
+                        >
+                          Unselect
                         </Button>
                       </Space>
                     </div>

@@ -2504,7 +2504,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                         <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 2 }}>
                           <span style={{ fontSize: 13, color: "#0f172a", fontWeight: 600 }}>
                             <GlobalOutlined style={{ color: "#0284c7", marginRight: 6 }} />
-                            CDAC-SSI Ledger (10.210.13.22:9000)
+                            CDAC-SSI Ledger
                           </span>
                         </div>
                       </div>

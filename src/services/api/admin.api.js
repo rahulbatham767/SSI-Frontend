@@ -32,13 +32,17 @@ export const adminApi = {
   },
 
   async updateUserStatus(userId, payload) {
-    // If activating or approving a user, strictly route to approveRegistration endpoint
-    // so email verification and ACA-Py wallet provisioning cannot be bypassed
+    // If activating or approving a new/pending user, strictly route to approveRegistration endpoint
+    // so email verification and ACA-Py wallet provisioning cannot be bypassed.
+    // Re-activating an already-approved (e.g. suspended) user uses PATCH /admin/users/:userId directly.
     if (
-      payload?.status === 'active' ||
-      payload?.status === 'approved' ||
-      payload?.isActive === true ||
-      payload?.registrationStatus === 'APPROVED'
+      !payload?.alreadyApproved &&
+      (
+        payload?.status === 'active' ||
+        payload?.status === 'approved' ||
+        payload?.isActive === true ||
+        payload?.registrationStatus === 'APPROVED'
+      )
     ) {
       const cleanWallet = String(payload?.walletName || payload?.organization || payload?.username || 'subwallet')
         .toLowerCase()
@@ -53,7 +57,8 @@ export const adminApi = {
         notes: payload?.notes || 'Approved by Governance Administrator.',
       });
     }
-    const res = await apiClient.patch(ENDPOINTS.ADMIN.USER_ITEM(userId), payload);
+    const { alreadyApproved: _ignored, ...cleanPayload } = payload || {};
+    const res = await apiClient.patch(ENDPOINTS.ADMIN.USER_ITEM(userId), cleanPayload);
     return res.data;
   },
 

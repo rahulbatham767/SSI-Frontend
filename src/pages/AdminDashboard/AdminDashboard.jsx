@@ -563,9 +563,21 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
     }
   };
 
+  const isUserApproved = (record) => {
+    if (!record) return false;
+    const regSt = String(record.registrationStatus || "").toUpperCase();
+    return (
+      regSt === "APPROVED" ||
+      regSt === "REGISTERED" ||
+      Boolean(record.approvedAt) ||
+      record.status === "active" ||
+      record.status === "suspended"
+    );
+  };
+
   const handleUpdateUserStatus = async (userId, newStatus, record) => {
     try {
-      if (newStatus === "active" || newStatus === "approved") {
+      if ((newStatus === "active" || newStatus === "approved") && !isUserApproved(record)) {
         const rawTenant = record?.organization || record?.tenant_name || record?.username || "subwallet";
         const cleanWallet = String(rawTenant).toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 32);
         const walletName = cleanWallet.endsWith("_subwallet") || cleanWallet.endsWith("_wallet")
@@ -586,7 +598,12 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
           await loadData();
         } else {
           const errMsg = formatApprovalError(res?.message, record, userId);
-          message.error(errMsg);
+          if (errMsg.toLowerCase().includes("already approved")) {
+            message.info(errMsg);
+            await loadData();
+          } else {
+            message.error(errMsg);
+          }
           if (errMsg.toLowerCase().includes("email verification pending")) {
             const userEmail = record?.email || record?.contact_email || record?.username || "";
             setAdminOtpModalData({
@@ -605,7 +622,12 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
     } catch (err) {
       console.error("Failed to update user status:", err);
       const errMsg = formatApprovalError(err, record, userId);
-      message.error(errMsg);
+      if (errMsg.toLowerCase().includes("already approved")) {
+        message.info(errMsg);
+        await loadData();
+      } else {
+        message.error(errMsg);
+      }
       if (errMsg.toLowerCase().includes("email verification pending")) {
         const userEmail = record?.email || record?.contact_email || record?.username || "";
         setAdminOtpModalData({
@@ -901,7 +923,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <strong style={{ color: "var(--text-primary)" }}>{r.contact_name || u}</strong>
-            {r.emailVerified ? (
+            {r.emailVerified || isUserApproved(r) ? (
               <Tag color="success" style={{ fontSize: 10, lineHeight: "16px", padding: "0 4px" }}>Verified</Tag>
             ) : (
               <Tooltip title="Click to verify Email OTP">
@@ -987,20 +1009,28 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                 Suspend
               </Button>
             </Popconfirm>
-          ) : (
+          ) : isUserApproved(record) ? (
             <Popconfirm
-              title={record.status === "pending" || record.registrationStatus !== "APPROVED" ? "Approve user registration?" : "Activate user account?"}
-              description={
-                record.status === "pending" || record.registrationStatus !== "APPROVED"
-                  ? "This will verify email requirement and provision a dedicated tenant enclave on the CDAC-SSI ledger."
-                  : "The user will regain portal access with their assigned role."
-              }
+              title="Activate user account?"
+              description="The user will regain portal access with their assigned role."
               onConfirm={() => handleUpdateUserStatus(record.id, "active", record)}
-              okText={record.status === "pending" || record.registrationStatus !== "APPROVED" ? "Approve & Provision" : "Activate Account"}
+              okText="Activate Account"
               cancelText="Cancel"
             >
               <Button size="small" type="primary" style={{ background: "#10B981", borderColor: "#10B981" }}>
-                {record.status === "pending" || record.registrationStatus !== "APPROVED" ? "Approve" : "Activate"}
+                Activate
+              </Button>
+            </Popconfirm>
+          ) : record.status === "rejected" ? null : (
+            <Popconfirm
+              title="Approve user registration?"
+              description="This will verify email requirement and provision a dedicated tenant enclave on the CDAC-SSI ledger."
+              onConfirm={() => handleUpdateUserStatus(record.id, "active", record)}
+              okText="Approve & Provision"
+              cancelText="Cancel"
+            >
+              <Button size="small" type="primary" style={{ background: "#10B981", borderColor: "#10B981" }}>
+                Approve
               </Button>
             </Popconfirm>
           )}
@@ -2429,7 +2459,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
             <Button key="close" onClick={() => setSelectedUserForView(null)}>
               Close
             </Button>,
-            (selectedUserForView?.status !== "active" || selectedUserForView?.registrationStatus !== "APPROVED") && (
+            selectedUserForView && !isUserApproved(selectedUserForView) && selectedUserForView?.status !== "rejected" && (
               <Popconfirm
                 key="approve"
                 title="Approve user registration?"
@@ -2467,7 +2497,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                 {renderRoleTag(selectedUserForView.role)}
               </Descriptions.Item>
               <Descriptions.Item label="Email Verification">
-                {selectedUserForView.emailVerified ? (
+                {selectedUserForView.emailVerified || isUserApproved(selectedUserForView) ? (
                   <Tag color="success">Verified</Tag>
                 ) : (
                   <Space>
@@ -2491,7 +2521,17 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                 )}
               </Descriptions.Item>
               <Descriptions.Item label="Account Status">
-                <Tag color={selectedUserForView.status === "active" ? "success" : "warning"}>
+                <Tag
+                  color={
+                    selectedUserForView.status === "active"
+                      ? "success"
+                      : selectedUserForView.status === "suspended"
+                        ? "error"
+                        : selectedUserForView.status === "rejected"
+                          ? "default"
+                          : "warning"
+                  }
+                >
                   {(selectedUserForView.status || "active").toUpperCase()}
                 </Tag>
               </Descriptions.Item>
