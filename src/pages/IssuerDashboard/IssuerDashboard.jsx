@@ -62,7 +62,6 @@ import ViewTemplateModal from "../../components/modals/ViewTemplateModal/ViewTem
 import CredentialDetailsModal from "../../components/modals/CredentialDetailsModal/CredentialDetailsModal";
 import BatchIssueModal from "../../components/modals/BatchIssueModal/BatchIssueModal";
 import RevocationManagementModal from "../../components/modals/RevocationManagementModal/RevocationManagementModal";
-import IntakePreviewModal from "../../components/modals/IntakePreviewModal/IntakePreviewModal";
 import { issuerApi } from "../../services/api/index.js";
 import { issuerService, buildRequiredHolderAttributes } from "../../services/apiClient";
 import "./IssuerDashboard.css";
@@ -99,7 +98,6 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
   const [selectedCredentialForView, setSelectedCredentialForView] = useState(null);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [isRevocationModalOpen, setIsRevocationModalOpen] = useState(false);
-  const [selectedIntakeSchema, setSelectedIntakeSchema] = useState(null);
 
   // Schema form & wizard state
   const [schemaCreationStep, setSchemaCreationStep] = useState(0);
@@ -1378,7 +1376,6 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
   ];
 
   const schemaColumns = [
-    { title: "Schema ID", dataIndex: "id", key: "id", render: (t) => <span className="mono-badge">{t}</span> },
     { title: "Name", dataIndex: "name", key: "name", render: (text) => <strong>{text}</strong> },
     { title: "Version", dataIndex: "version", key: "version", render: (v) => <Tag color="blue">{v || "1.0"}</Tag> },
     {
@@ -1451,12 +1448,6 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
       },
     },
     {
-      title: "Status",
-      dataIndex: "status",
-      key: "status",
-      render: (s) => <Tag color={s === "active" ? "green" : "default"}>{(s || "active").toUpperCase()}</Tag>,
-    },
-    {
       title: "Action",
       key: "action",
       render: (_, record) => {
@@ -1494,9 +1485,6 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           <Space>
             <Button size="small" icon={<EyeOutlined />} onClick={() => setSelectedSchemaForView(record)}>
               View Template
-            </Button>
-            <Button size="small" icon={<FileTextOutlined />} onClick={() => setSelectedIntakeSchema(record)}>
-              Intake Form
             </Button>
             {!hasCredDef && (
               <Button
@@ -2746,7 +2734,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           </div>
         </Modal>
 
-        {/* Phase 6 Enhancements: Batch Issuance, Revocation Management & Intake Preview */}
+        {/* Batch Issuance & Revocation Management */}
         <BatchIssueModal
           open={isBatchModalOpen}
           visible={isBatchModalOpen}
@@ -2761,13 +2749,6 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
           visible={isRevocationModalOpen}
           onClose={() => setIsRevocationModalOpen(false)}
           credDefs={credDefs}
-        />
-
-        <IntakePreviewModal
-          open={Boolean(selectedIntakeSchema)}
-          visible={Boolean(selectedIntakeSchema)}
-          onClose={() => setSelectedIntakeSchema(null)}
-          schema={selectedIntakeSchema}
         />
       </div>
     </DashboardLayout>

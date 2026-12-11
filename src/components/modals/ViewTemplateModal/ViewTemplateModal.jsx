@@ -175,7 +175,7 @@ export default function ViewTemplateModal({ open, visible, onClose, schema, cred
       issuer_did: formattedIssuerDid,
       attributes: resolvedAttributes,
       seqNo: seqNo || 1001,
-      ledger: "CDAC-SSI Ledger (10.210.13.22:9000)",
+      ledger: "CDAC-SSI Ledger",
       type: "AnonCreds 1.0 (Indy CL)",
       status: "active",
       raw_source: schema.raw || schema,
@@ -245,7 +245,7 @@ export default function ViewTemplateModal({ open, visible, onClose, schema, cred
               </div>
 
               <div className="schema-info-item" style={{ gridColumn: "1 / -1" }}>
-                <span className="schema-info-label">Canonical Schema ID</span>
+                <span className="schema-info-label">Schema ID</span>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 2 }}>
                   <Text code copyable style={{ fontSize: 12, wordBreak: "break-all", background: "#f1f5f9", display: "block", width: "100%", padding: "4px 8px", borderRadius: 6 }}>
                     {schemaId || "N/A"}
@@ -454,7 +454,7 @@ export default function ViewTemplateModal({ open, visible, onClose, schema, cred
                   <span style={{ color: "#64748b" }}>Distributed Ledger Anchor</span>
                   <span style={{ fontWeight: 600, color: "#0284c7" }}>
                     <GlobalOutlined style={{ marginRight: 4 }} />
-                    CDAC-SSI Genesis Node (10.210.13.22:9000)
+                    CDAC-SSI Genesis Node
                   </span>
                 </div>
                 {seqNo && (

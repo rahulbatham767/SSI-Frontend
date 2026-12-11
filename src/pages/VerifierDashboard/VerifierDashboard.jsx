@@ -20,7 +20,6 @@ import {
   Alert,
   Empty,
   Switch,
-  Spin,
 } from "antd";
 import {
   SafetyCertificateOutlined,
@@ -46,8 +45,6 @@ import {
   SyncOutlined,
   LoadingOutlined,
   BankOutlined,
-  DownOutlined,
-  RightOutlined,
 } from "@ant-design/icons";
 import DashboardLayout from "../../layouts/DashboardLayout/DashboardLayout";
 import StatCard from "../../components/cards/StatCard/StatCard";
@@ -414,6 +411,73 @@ const extractCatalogList = (payload) => {
   return [];
 };
 
+const buildCatalogIssuerGroups = (catalogSchemas = [], directoryIssuers = []) => {
+  const groupsMap = new Map();
+  catalogSchemas.forEach((schema) => {
+    const key = schema.issuerKey || schema.cleanIssuerDid || schema.issuerId || "network-ledger";
+    if (!groupsMap.has(key)) {
+      groupsMap.set(key, {
+        key,
+        issuerId: schema.issuerId || "",
+        issuerName: schema.issuerName || "Network Ledger Issuer",
+        issuerDid: schema.issuerDid || schema.cleanIssuerDid || "",
+        issuerDomain: schema.issuerDomain || "",
+        isNamedIssuer: Boolean(schema.isNamedIssuer),
+        schemas: [],
+      });
+    }
+    const grp = groupsMap.get(key);
+    if (!grp.issuerId && schema.issuerId) grp.issuerId = schema.issuerId;
+    if (schema.isNamedIssuer && !grp.isNamedIssuer) {
+      grp.issuerName = schema.issuerName;
+      grp.isNamedIssuer = true;
+    }
+    if (!grp.issuerDomain && schema.issuerDomain) {
+      grp.issuerDomain = schema.issuerDomain;
+    }
+    grp.schemas.push(schema);
+  });
+
+  directoryIssuers.forEach((dir) => {
+    const existing = Array.from(groupsMap.values()).find(
+      (g) =>
+        g.key === dir.issuerKey ||
+        (dir.issuerId && g.issuerId && String(g.issuerId) === String(dir.issuerId)) ||
+        (dir.cleanIssuerDid && cleanDidValue(g.issuerDid) === dir.cleanIssuerDid)
+    );
+    if (existing) {
+      if (!existing.issuerId && dir.issuerId) existing.issuerId = dir.issuerId;
+      if (!existing.isNamedIssuer && dir.issuerName) {
+        existing.issuerName = dir.issuerName;
+        existing.isNamedIssuer = true;
+      }
+      if (!existing.issuerDomain && dir.issuerDomain) existing.issuerDomain = dir.issuerDomain;
+    } else {
+      groupsMap.set(dir.issuerKey, {
+        key: dir.issuerKey,
+        issuerId: dir.issuerId || "",
+        issuerName: dir.issuerName,
+        issuerDid: dir.issuerDid || "",
+        issuerDomain: dir.issuerDomain || "",
+        isNamedIssuer: true,
+        schemas: [],
+      });
+    }
+  });
+
+  return Array.from(groupsMap.values())
+    .map((grp) => ({
+      ...grp,
+      schemas: [...grp.schemas].sort((a, b) =>
+        String(a.schemaName || "").localeCompare(String(b.schemaName || ""))
+      ),
+    }))
+    .sort((a, b) => {
+      if (a.isNamedIssuer !== b.isNamedIssuer) return a.isNamedIssuer ? -1 : 1;
+      return String(a.issuerName || "").localeCompare(String(b.issuerName || ""));
+    });
+};
+
 const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -447,11 +511,12 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const [requestedAttributes, setRequestedAttributes] = useState([]);
   const [customAttribute, setCustomAttribute] = useState("");
   const [catalogSchemas, setCatalogSchemas] = useState([]);
+  const [directoryIssuers, setDirectoryIssuers] = useState([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
+  const [issuerSchemasLoading, setIssuerSchemasLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
+  const [selectedCatalogIssuerKey, setSelectedCatalogIssuerKey] = useState(null);
   const [selectedCatalogSchemaId, setSelectedCatalogSchemaId] = useState(null);
-  const [catalogSearch, setCatalogSearch] = useState("");
-  const [expandedIssuerKeys, setExpandedIssuerKeys] = useState([]);
   const catalogLoadingRef = useRef(false);
   const catalogLoadedRef = useRef(false);
   const [predicateEnabled, setPredicateEnabled] = useState(false);
@@ -501,6 +566,39 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         directoryApi.getIssuers().catch(() => null),
       ]);
       const directoryLookup = buildDirectoryLookup(dirRes);
+      const dirRawList =
+        dirRes?.data?.results ||
+        dirRes?.data?.issuers ||
+        dirRes?.data ||
+        dirRes?.results ||
+        dirRes?.issuers ||
+        (Array.isArray(dirRes) ? dirRes : []);
+      const normalizedDirIssuers = Array.isArray(dirRawList)
+        ? dirRawList
+            .filter((item) => item && typeof item === "object")
+            .map((item) => {
+              const did = item.did || item.publicDid || item.issuerDid || "";
+              const cleanDid = cleanDidValue(did);
+              const issuerId = item.id || item.userId || "";
+              const issuerName =
+                item.organizationName ||
+                item.organization ||
+                item.name ||
+                item.username ||
+                (cleanDid ? `Issuer (${cleanDid.slice(0, 8)}...${cleanDid.slice(-4)})` : "Accredited Issuer");
+              const issuerKey = cleanDid || issuerId || issuerName.toLowerCase();
+              return {
+                issuerId,
+                issuerDid: did || cleanDid,
+                cleanIssuerDid: cleanDid,
+                issuerName,
+                issuerDomain: item.CredentialIssuerDomain || item.domain || item.sector || "",
+                issuerKey,
+              };
+            })
+        : [];
+      setDirectoryIssuers(normalizedDirIssuers);
+
       const list = extractCatalogList(res)
         .map((item) => normalizeCatalogSchema(item, directoryLookup))
         .filter((s) => s.schemaId || s.schemaName);
@@ -592,6 +690,11 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     };
   }, [loadCredentialCatalog]);
 
+  const catalogIssuerGroups = useMemo(
+    () => buildCatalogIssuerGroups(catalogSchemas, directoryIssuers),
+    [catalogSchemas, directoryIssuers]
+  );
+
   const handleRequestModeChange = (mode) => {
     setRequestMode(mode);
     if (mode === "catalog") loadCredentialCatalog();
@@ -640,12 +743,48 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     setRequestedAttributes((prev) => prev.filter((a) => a.source !== "catalog"));
   };
 
-  const toggleIssuerDropdown = (issuerKey) => {
-    setExpandedIssuerKeys((prev) =>
-      prev.includes(issuerKey)
-        ? prev.filter((k) => k !== issuerKey)
-        : [...prev, issuerKey]
-    );
+  const handleCatalogIssuerChange = async (issuerKey) => {
+    const nextKey = issuerKey || null;
+    setSelectedCatalogIssuerKey(nextKey);
+    setSelectedCatalogSchemaId(null);
+    setRequestedAttributes((prev) => prev.filter((a) => a.source !== "catalog"));
+
+    if (!nextKey) return;
+
+    const grp = catalogIssuerGroups.find((g) => g.key === nextKey);
+    if (grp && grp.issuerId && grp.schemas.length === 0) {
+      setIssuerSchemasLoading(true);
+      try {
+        const res = await directoryApi.getIssuerSchemas(grp.issuerId);
+        const dirLookup = buildDirectoryLookup({ data: [grp] });
+        const fetched = extractCatalogList(res)
+          .map((item) => normalizeCatalogSchema(item, dirLookup))
+          .filter((s) => s.schemaId || s.schemaName)
+          .map((s) => ({
+            ...s,
+            issuerId: s.issuerId || grp.issuerId,
+            issuerDid: s.issuerDid || grp.issuerDid,
+            cleanIssuerDid: s.cleanIssuerDid || cleanDidValue(grp.issuerDid),
+            issuerName: s.issuerName || grp.issuerName,
+            issuerDomain: s.issuerDomain || grp.issuerDomain,
+            issuerKey: grp.key,
+            isNamedIssuer: true,
+          }));
+        if (fetched.length > 0) {
+          setCatalogSchemas((prev) => {
+            const existingIds = new Set(prev.map((x) => x.schemaId || `${x.issuerKey}:${x.schemaName}:${x.version}`));
+            const additions = fetched.filter(
+              (x) => !existingIds.has(x.schemaId || `${x.issuerKey}:${x.schemaName}:${x.version}`)
+            );
+            return additions.length > 0 ? [...prev, ...additions] : prev;
+          });
+        }
+      } catch {
+        // Issuer may simply not have published schemas yet
+      } finally {
+        setIssuerSchemasLoading(false);
+      }
+    }
   };
 
   const selectAllCatalogAttributes = () => {
@@ -676,9 +815,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     setRequestMode("own");
     setRequestedAttributes([]);
     setCustomAttribute("");
+    setSelectedCatalogIssuerKey(null);
     setSelectedCatalogSchemaId(null);
-    setCatalogSearch("");
-    setExpandedIssuerKeys([]);
     setPredicateEnabled(false);
     setPredicateAttr("age");
     setPredicateOp(">=");
@@ -720,9 +858,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         setRequestMode("own");
         setRequestedAttributes([]);
         setCustomAttribute("");
+        setSelectedCatalogIssuerKey(null);
         setSelectedCatalogSchemaId(null);
-        setCatalogSearch("");
-        setExpandedIssuerKeys([]);
         setPredicateEnabled(false);
         setHasRestrictions(false);
         setRestrictionIssuerDid("");
@@ -1521,69 +1658,9 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const selectedCatalogSchema =
     catalogSchemas.find((s) => s.schemaId === selectedCatalogSchemaId) || null;
 
-  const catalogIssuerGroups = useMemo(() => {
-    const groupsMap = new Map();
-    catalogSchemas.forEach((schema) => {
-      const key = schema.issuerKey || schema.cleanIssuerDid || schema.issuerId || "network-ledger";
-      if (!groupsMap.has(key)) {
-        groupsMap.set(key, {
-          key,
-          issuerName: schema.issuerName || "Network Ledger Issuer",
-          issuerDid: schema.issuerDid || schema.cleanIssuerDid || "",
-          issuerDomain: schema.issuerDomain || "",
-          isNamedIssuer: Boolean(schema.isNamedIssuer),
-          schemas: [],
-        });
-      }
-      const grp = groupsMap.get(key);
-      if (schema.isNamedIssuer && !grp.isNamedIssuer) {
-        grp.issuerName = schema.issuerName;
-        grp.isNamedIssuer = true;
-      }
-      if (!grp.issuerDomain && schema.issuerDomain) {
-        grp.issuerDomain = schema.issuerDomain;
-      }
-      grp.schemas.push(schema);
-    });
-
-    return Array.from(groupsMap.values())
-      .map((grp) => ({
-        ...grp,
-        schemas: [...grp.schemas].sort((a, b) =>
-          String(a.schemaName || "").localeCompare(String(b.schemaName || ""))
-        ),
-      }))
-      .sort((a, b) => {
-        if (a.isNamedIssuer !== b.isNamedIssuer) return a.isNamedIssuer ? -1 : 1;
-        return String(a.issuerName || "").localeCompare(String(b.issuerName || ""));
-      });
-  }, [catalogSchemas]);
-
-  const filteredCatalogIssuerGroups = useMemo(() => {
-    const q = catalogSearch.trim().toLowerCase();
-    if (!q) return catalogIssuerGroups;
-
-    return catalogIssuerGroups
-      .map((grp) => {
-        const issuerMatches =
-          (grp.issuerName || "").toLowerCase().includes(q) ||
-          (grp.issuerDid || "").toLowerCase().includes(q) ||
-          (grp.issuerDomain || "").toLowerCase().includes(q);
-        if (issuerMatches) {
-          return { ...grp, visibleSchemas: grp.schemas };
-        }
-        const matchingSchemas = grp.schemas.filter(
-          (s) =>
-            (s.schemaName || "").toLowerCase().includes(q) ||
-            (s.schemaId || "").toLowerCase().includes(q) ||
-            (s.version || "").toLowerCase().includes(q) ||
-            (s.attributes || []).some((attr) => String(attr).toLowerCase().includes(q))
-        );
-        if (matchingSchemas.length === 0) return null;
-        return { ...grp, visibleSchemas: matchingSchemas };
-      })
-      .filter(Boolean);
-  }, [catalogIssuerGroups, catalogSearch]);
+  const selectedIssuerGroup =
+    catalogIssuerGroups.find((g) => g.key === selectedCatalogIssuerKey) || null;
+  const selectedIssuerSchemas = selectedIssuerGroup?.schemas || [];
 
   return (
     <DashboardLayout title={tabTitles[activeTab] || "Verifier Portal"} role="verifier" actions={didBadgeAction}>
@@ -2159,15 +2236,15 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               </div>
             </div>
 
-            {/* 2b. Credential Catalog picker (Issuers -> Schemas dropdown) */}
+            {/* 2b. Credential Catalog picker (Side-by-side Issuer & Schema dropdowns) */}
             {requestMode === "catalog" && (
               <div style={{ marginBottom: 16 }}>
                 <div className="catalog-browser-header">
                   <div>
                     <label style={{ fontWeight: 600, fontSize: 13, margin: 0 }}>
-                      Credential Catalog (By Issuer):
+                      Credential Catalog:
                     </label>
-                    {!catalogLoading && catalogSchemas.length > 0 && (
+                    {!catalogLoading && catalogIssuerGroups.length > 0 && (
                       <span className="catalog-browser-summary">
                         {catalogIssuerGroups.length}{" "}
                         {catalogIssuerGroups.length === 1 ? "issuer" : "issuers"} •{" "}
@@ -2186,15 +2263,6 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                   </Button>
                 </div>
 
-                <Input
-                  prefix={<SearchOutlined style={{ color: "#94a3b8" }} />}
-                  placeholder="Search issuer, DID, schema name, or attribute..."
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                  allowClear
-                  style={{ marginBottom: 10 }}
-                />
-
                 {catalogError && !catalogLoading && (
                   <Alert
                     type="warning"
@@ -2204,148 +2272,134 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                   />
                 )}
 
-                <div className="catalog-issuer-list">
-                  {catalogLoading && catalogSchemas.length === 0 ? (
-                    <div className="catalog-issuer-empty">
-                      <Spin size="small" />
-                      <span>Loading issuers and ledger schemas...</span>
-                    </div>
-                  ) : filteredCatalogIssuerGroups.length === 0 ? (
-                    <div className="catalog-issuer-empty">
-                      <Empty
-                        image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        description={
-                          catalogSearch.trim()
-                            ? "No issuers or schemas match your search"
-                            : "No issuers or schemas found in the catalog"
-                        }
-                      />
-                    </div>
-                  ) : (
-                    filteredCatalogIssuerGroups.map((grp) => {
-                      const isExpanded =
-                        Boolean(catalogSearch.trim()) ||
-                        expandedIssuerKeys.includes(grp.key);
-                      const schemasToShow = grp.visibleSchemas || grp.schemas;
-                      const hasSelectedSchema = grp.schemas.some(
-                        (s) => s.schemaId === selectedCatalogSchemaId
-                      );
-                      const countText =
-                        catalogSearch.trim() && schemasToShow.length !== grp.schemas.length
-                          ? `${schemasToShow.length} of ${grp.schemas.length} schemas`
-                          : `${grp.schemas.length} ${grp.schemas.length === 1 ? "schema" : "schemas"}`;
-
-                      return (
-                        <div
-                          key={grp.key}
-                          className={`catalog-issuer-group${
-                            isExpanded ? " is-expanded" : ""
-                          }${hasSelectedSchema ? " has-selected" : ""}`}
-                        >
-                          <button
-                            type="button"
-                            className="catalog-issuer-trigger"
-                            aria-expanded={isExpanded}
-                            onClick={() => toggleIssuerDropdown(grp.key)}
-                          >
-                            <div className="catalog-issuer-left">
-                              <span className="catalog-issuer-avatar">
-                                <BankOutlined />
+                <div className="catalog-dropdown-grid">
+                  <div className="catalog-dropdown-field">
+                    <label className="catalog-dropdown-label">
+                      1. Select Issuer
+                    </label>
+                    <Select
+                      showSearch
+                      allowClear
+                      loading={catalogLoading}
+                      placeholder={
+                        catalogLoading ? "Loading issuers..." : "Select an issuer"
+                      }
+                      value={selectedCatalogIssuerKey || undefined}
+                      onChange={handleCatalogIssuerChange}
+                      optionFilterProp="searchText"
+                      notFoundContent={
+                        catalogLoading
+                          ? "Loading issuers..."
+                          : catalogError || "No issuers found"
+                      }
+                      style={{ width: "100%" }}
+                      options={catalogIssuerGroups.map((grp) => ({
+                        value: grp.key,
+                        searchText: `${grp.issuerName} ${grp.issuerDid} ${grp.issuerDomain}`,
+                        label: `${grp.issuerName} (${grp.schemas.length} ${
+                          grp.schemas.length === 1 ? "schema" : "schemas"
+                        })`,
+                        grp,
+                      }))}
+                      optionRender={(option) => {
+                        const grp = option.data?.grp;
+                        if (!grp) return option.label;
+                        return (
+                          <div className="catalog-select-option-row">
+                            <div className="catalog-select-option-main">
+                              <span className="catalog-select-option-title">
+                                <BankOutlined style={{ color: "#2563EB", marginRight: 6 }} />
+                                {grp.issuerName}
                               </span>
-                              <div className="catalog-issuer-meta">
-                                <div className="catalog-issuer-name">
-                                  <span>{grp.issuerName}</span>
-                                  {hasSelectedSchema && (
-                                    <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 10.5 }}>
-                                      Active
-                                    </Tag>
-                                  )}
-                                </div>
-                                {(grp.issuerDid || grp.issuerDomain) && (
-                                  <div className="catalog-issuer-sub">
-                                    {grp.issuerDid ? (
-                                      <span className="catalog-issuer-did" title={grp.issuerDid}>
-                                        {grp.issuerDid}
-                                      </span>
-                                    ) : null}
-                                    {grp.issuerDid && grp.issuerDomain ? " • " : ""}
-                                    {grp.issuerDomain || ""}
-                                  </div>
-                                )}
-                              </div>
+                              {(grp.issuerDid || grp.issuerDomain) && (
+                                <span className="catalog-select-option-sub">
+                                  {grp.issuerDid || ""}
+                                  {grp.issuerDid && grp.issuerDomain ? " • " : ""}
+                                  {grp.issuerDomain || ""}
+                                </span>
+                              )}
                             </div>
-                            <div className="catalog-issuer-right">
-                              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                                {countText}
-                              </Tag>
-                              <span className="catalog-issuer-chevron">
-                                {isExpanded ? <DownOutlined /> : <RightOutlined />}
+                            <Tag color="blue" style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+                              {grp.schemas.length}{" "}
+                              {grp.schemas.length === 1 ? "schema" : "schemas"}
+                            </Tag>
+                          </div>
+                        );
+                      }}
+                    />
+                  </div>
+
+                  <div className="catalog-dropdown-field">
+                    <label className="catalog-dropdown-label">
+                      2. Select Schema
+                    </label>
+                    <Select
+                      showSearch
+                      allowClear
+                      disabled={!selectedCatalogIssuerKey}
+                      loading={issuerSchemasLoading}
+                      placeholder={
+                        !selectedCatalogIssuerKey
+                          ? "Select an issuer first"
+                          : issuerSchemasLoading
+                          ? "Loading schemas..."
+                          : selectedIssuerSchemas.length === 0
+                          ? "No schemas available"
+                          : "Select a schema"
+                      }
+                      value={selectedCatalogSchemaId || undefined}
+                      onChange={handleCatalogSchemaChange}
+                      optionFilterProp="searchText"
+                      notFoundContent={
+                        !selectedCatalogIssuerKey
+                          ? "Select an issuer first"
+                          : issuerSchemasLoading
+                          ? "Loading schemas..."
+                          : "No schemas published by this issuer"
+                      }
+                      style={{ width: "100%" }}
+                      options={selectedIssuerSchemas.map((schema) => ({
+                        value: schema.schemaId,
+                        searchText: `${schema.schemaName} v${schema.version} ${schema.schemaId} ${schema.attributes.join(
+                          " "
+                        )}`,
+                        label: `${schema.schemaName} (v${schema.version}) — ${
+                          schema.attributes.length
+                        } ${schema.attributes.length === 1 ? "attr" : "attrs"}`,
+                        schema,
+                      }))}
+                      optionRender={(option) => {
+                        const schema = option.data?.schema;
+                        if (!schema) return option.label;
+                        const attrPreview =
+                          schema.attributes.length > 0
+                            ? schema.attributes.slice(0, 4).join(", ") +
+                              (schema.attributes.length > 4
+                                ? ` +${schema.attributes.length - 4} more`
+                                : "")
+                            : "No listed attributes";
+                        return (
+                          <div className="catalog-select-option-row">
+                            <div className="catalog-select-option-main">
+                              <span className="catalog-select-option-title">
+                                {schema.schemaName}
+                                <Tag style={{ marginLeft: 6, marginInlineEnd: 0, fontSize: 11 }}>
+                                  v{schema.version}
+                                </Tag>
+                              </span>
+                              <span className="catalog-select-option-sub">
+                                {attrPreview}
                               </span>
                             </div>
-                          </button>
-
-                          {isExpanded && (
-                            <div className="catalog-issuer-schemas">
-                              {schemasToShow.map((schema) => {
-                                const isSelected = selectedCatalogSchemaId === schema.schemaId;
-                                const attrPreview =
-                                  schema.attributes.length > 0
-                                    ? schema.attributes.slice(0, 4).join(", ") +
-                                      (schema.attributes.length > 4
-                                        ? ` +${schema.attributes.length - 4} more`
-                                        : "")
-                                    : "No listed attributes";
-
-                                return (
-                                  <button
-                                    key={schema.schemaId || `${grp.key}:${schema.schemaName}:${schema.version}`}
-                                    type="button"
-                                    className={`catalog-schema-option${
-                                      isSelected ? " is-selected" : ""
-                                    }`}
-                                    onClick={() => handleCatalogSchemaChange(schema.schemaId)}
-                                  >
-                                    <div className="catalog-schema-info">
-                                      <div className="catalog-schema-title-row">
-                                        <span className="catalog-schema-name">
-                                          {schema.schemaName}
-                                        </span>
-                                        <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                                          v{schema.version}
-                                        </Tag>
-                                        <Tag color="geekblue" style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                                          {schema.attributes.length}{" "}
-                                          {schema.attributes.length === 1 ? "attr" : "attrs"}
-                                        </Tag>
-                                      </div>
-                                      <div className="catalog-schema-attrs-preview">
-                                        {attrPreview}
-                                      </div>
-                                    </div>
-                                    <div className="catalog-schema-action">
-                                      {isSelected ? (
-                                        <Tag
-                                          color="blue"
-                                          icon={<CheckCircleOutlined />}
-                                          style={{ marginInlineEnd: 0 }}
-                                        >
-                                          Selected
-                                        </Tag>
-                                      ) : (
-                                        <span className="catalog-schema-pick-hint">
-                                          Select
-                                        </span>
-                                      )}
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
+                            <Tag color="geekblue" style={{ marginInlineEnd: 0, flexShrink: 0 }}>
+                              {schema.attributes.length}{" "}
+                              {schema.attributes.length === 1 ? "attr" : "attrs"}
+                            </Tag>
+                          </div>
+                        );
+                      }}
+                    />
+                  </div>
                 </div>
 
                 {selectedCatalogSchema && (
