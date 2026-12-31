@@ -46,7 +46,7 @@ export const issuerApi = {
 
   // 2. Credential Definitions
   async createCredDef(payload) {
-    const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, payload);
+    const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, payload, { timeout: 150000 });
     return res.data;
   },
 
@@ -87,7 +87,7 @@ export const issuerApi = {
   },
 
   async issueCredentialBatch(payload) {
-    const res = await apiClient.post(ENDPOINTS.ISSUER.ISSUE_CREDENTIAL_BATCH, payload);
+    const res = await apiClient.post(ENDPOINTS.ISSUER.ISSUE_CREDENTIAL_BATCH, payload, { timeout: 180000 });
     return res.data;
   },
 

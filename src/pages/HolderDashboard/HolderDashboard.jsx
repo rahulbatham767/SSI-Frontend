@@ -44,6 +44,8 @@ import CredentialDetailsModal from "../../components/modals/CredentialDetailsMod
 import CredentialLocations from "../../components/CredentialLocations/CredentialLocations";
 import { describeApiError } from "../../utils/apiErrors";
 import { holderService, deduplicateCredentials, getCleanClaimTags } from "../../services/apiClient";
+import { canUseCredential, holderProofSelection } from "../../contracts/holderProof.js";
+import { formatCredentialTitle } from "../../contracts/credential.js";
 import { holderApi } from "../../services/api";
 import { websocketClient } from "../../services/websocket";
 import "./HolderDashboard.css";
@@ -76,13 +78,7 @@ export const getCredentialClaimValue = (cred, attrName) => {
   const rawKey = String(attrName).trim();
   const normalizedSearch = rawKey.toLowerCase().replace(/[\s_-]+/g, "");
 
-  const containers = [
-    cred.attrs,
-    cred.attributes,
-    cred.claims,
-    cred.raw?.attrs,
-    cred.raw?.attributes,
-  ];
+  const containers = [cred.attrs];
 
   for (const container of containers) {
     if (!container) continue;
@@ -148,6 +144,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
   const [statusChecks, setStatusChecks] = useState({});
   const [connections, setConnections] = useState([]);
   const [offers, setOffers] = useState([]);
+  const [offersError, setOffersError] = useState(false);
+  const [proofsError, setProofsError] = useState(false);
   const [proofRequests, setProofRequests] = useState([]);
   const [filterQuery, setFilterQuery] = useState("");
 
@@ -162,7 +160,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
   // Modals & Detail Views
   const [selectedProofForReview, setSelectedProofForReview] = useState(null);
-  const [selectedOfferForReview, setSelectedOfferForReview] = useState(null);
+  const [reviewOfferId, setReviewOfferId] = useState(null);
+  const selectedOfferForReview = offers.find((offer) => offer.cred_ex_id === reviewOfferId);
   const [selectedCredentialForView, setSelectedCredentialForView] = useState(null);
   const [isConnectionModalOpen, setIsConnectionModalOpen] = useState(false);
 
@@ -224,8 +223,10 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
         message.error(credRes?.message || "Your documents could not be loaded. Try again in a moment.");
       }
       if (connRes?.success) setConnections(Array.isArray(connRes.data) ? connRes.data : []);
-      if (offerRes?.success) setOffers(Array.isArray(offerRes.data) ? offerRes.data : []);
-      if (proofRes?.success) setProofRequests(Array.isArray(proofRes.data) ? proofRes.data : []);
+      setOffersError(!offerRes?.success);
+      setOffers(offerRes?.success ? offerRes.data : []);
+      setProofsError(!proofRes?.success);
+      setProofRequests(proofRes?.success ? proofRes.data : []);
       if (didRes?.did) {
         setHolderDid(didRes.did);
       }
@@ -264,60 +265,39 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     return () => clearInterval(timer);
   }, [hasOpenExchanges]);
 
-  // When opening Proof Request review modal, pick the best matching credential
-  useEffect(() => {
-    if (selectedProofForReview && credentials.length > 0) {
-      let reqAttrs = selectedProofForReview.requestedAttributes || [];
-
-      // Determine matching credential
-      let bestCred = credentials[0];
-      let maxMatch = -1;
-
-      // If requestedAttributes is empty, check for matching schema name or fallback to first credential
-      if (reqAttrs.length === 0) {
-        const found = credentials.find((c) =>
-          selectedProofForReview.name &&
-          c.credentialDefinition &&
-          c.credentialDefinition.toLowerCase().includes(selectedProofForReview.name.toLowerCase())
-        );
-        if (found) bestCred = found;
-        if (bestCred?.attrs) {
-          reqAttrs = Object.keys(bestCred.attrs);
-        }
-      } else {
-        credentials.forEach((c) => {
-          const matchCount = reqAttrs.filter((a) => getCredentialClaimValue(c, a) !== undefined).length;
-          if (matchCount > maxMatch) {
-            maxMatch = matchCount;
-            bestCred = c;
-          }
-        });
-      }
-
-      if (bestCred) {
-        setSelectedCredentialIdForProof(bestCred.id);
-        if (reqAttrs.length === 0 && bestCred.attrs) {
-          reqAttrs = Object.keys(bestCred.attrs);
-        }
-      }
-
-      // Default all requested attributes to revealed (disclose raw claim)
-      const initRevealed = {};
-      reqAttrs.forEach((attr) => {
-        initRevealed[attr] = true;
-      });
-      setRevealedAttributes(initRevealed);
-    }
-  }, [selectedProofForReview, credentials]);
+  // Seed consent only on an explicit review. Polling and live updates must never
+  // reset a hidden group or silently replace a chosen document.
+  const reviewProof = (request) => {
+    const names = [...request.requestedAttributes, ...request.requestedPredicates.map((p) => p.name)];
+    const matching = eligibleCredentials.find((credential) =>
+      names.every((name) => getCredentialClaimValue(credential, name) !== undefined)
+    );
+    setSelectedCredentialIdForProof(matching?.referent ?? null);
+    setRevealedAttributes(Object.fromEntries(
+      request.attributeGroups.map(({ referent, names }) => [
+        referent, !names.some((name) => request.requestedPredicates.some((p) => p.name === name)),
+      ])
+    ));
+    setSelectedProofForReview(request);
+  };
 
   // Accept offer handler
-  const handleAcceptOffer = async (offerId) => {
+  const handleAcceptOffer = async (offer) => {
+    const offerId = offer.cred_ex_id;
     try {
+      if (offer.status === "store") {
+        await holderService.storeCredential(offerId);
+        message.success("Document saved to your wallet.");
+        setReviewOfferId(null);
+        await loadData();
+        return;
+      }
+      if (offer.status !== "action_needed") return;
       const res = await holderService.acceptOffer(offerId);
       if (res?.success || res?.state || res?.data || res?.cred_ex_id) {
         message.success("Accepted. The document is being added to your wallet.");
-        if (selectedOfferForReview?.id === offerId) {
-          setSelectedOfferForReview(null);
+        if (selectedOfferForReview?.cred_ex_id === offerId) {
+          setReviewOfferId(null);
         }
         // Give ACA-Py 1.5s to complete protocol handshake and reload
         setTimeout(async () => {
@@ -336,8 +316,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     try {
       await holderService.declineOffer(offerId);
       message.info("Document offer declined");
-      if (selectedOfferForReview?.id === offerId) {
-        setSelectedOfferForReview(null);
+      if (selectedOfferForReview?.cred_ex_id === offerId) {
+        setReviewOfferId(null);
       }
       loadData();
     } catch (err) {
@@ -350,7 +330,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     try {
       await holderService.deleteCredential(credId);
       message.success("Document removed from your wallet");
-      if (selectedCredentialForView?.id === credId) {
+      if (selectedCredentialForView?.referent === credId) {
         setSelectedCredentialForView(null);
       }
       loadData();
@@ -361,23 +341,12 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
   // Submit proof presentation handler
   const handlePresentProof = async () => {
-    if (!selectedProofForReview) return;
-    if (!selectedCredentialIdForProof) {
-      message.warning("Choose which of your documents to share");
-      return;
-    }
+    if (!canShare) return;
     try {
-      const res = await holderService.respondToProofRequest(
-        selectedProofForReview.id,
-        [selectedCredentialIdForProof],
-        {
-          revealedAttributes,
-          predicates: selectedProofForReview.requestedPredicates || [],
-          proofRequest: selectedProofForReview,
-          timestamp: new Date().toISOString(),
-          predicatesSatisfied: true,
-        }
+      const selection = holderProofSelection(
+        selectedProofForReview, currentProofCredential, statusChecks[currentProofCredential.referent], revealedAttributes
       );
+      const res = await holderService.respondToProofRequest(selectedProofForReview.id, selection);
       if (res?.success) {
         message.success(
           `Your information was shared with ${selectedProofForReview.verifierName || "the organization"}`
@@ -418,38 +387,22 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     }
   };
 
-  // Check documents that can be cancelled when the Documents tab is open: one at a time, at most
-  // 25, each only once per page visit (Retry re-checks one).
+  // Queue one check at a time. A refresh can interrupt the queue, so only
+  // mark a check as started when its HTTP request actually starts.
   useEffect(() => {
-    if (activeTab !== "credentials") return undefined;
-    const toCheck = credentials
-      .filter((c) => c.revocable && c.id && !statusChecks[c.id])
-      .slice(0, 25)
-      .map((c) => c.id);
-    if (toCheck.length === 0) return undefined;
-    let cancelled = false;
-    setStatusChecks((prev) => {
-      const next = { ...prev };
-      toCheck.forEach((id) => { next[id] = { state: "checking" }; });
-      return next;
-    });
-    (async () => {
-      for (const id of toCheck) {
-        if (cancelled) return;
-        await checkCredentialStatus(id);
-      }
-    })();
-    return () => { cancelled = true; };
-    // statusChecks is read only to skip documents already checked
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, credentials]);
+    if (activeTab !== "credentials" && activeTab !== "proofs") return;
+    if (Object.values(statusChecks).some((check) => check.state === "checking")) return;
+    const next = credentials.find((c) => c.revocable && c.revocation_status !== "revoked" &&
+      c.referent && !statusChecks[c.referent]);
+    if (next) checkCredentialStatus(next.referent);
+  }, [activeTab, credentials, statusChecks]);
 
   // One status for a stored document, used by the card and the table. "Valid" only after a check
   // said so, or for a document its issuer cannot cancel.
   const credentialStatus = (record) => {
-    const check = statusChecks[record?.id];
+    const check = statusChecks[record?.referent];
     const time = check?.at ? check.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-    if (record?.revocationStatus === "revoked" || check?.state === "revoked") {
+    if (record?.revocation_status === "revoked" || check?.state === "revoked") {
       return { state: "revoked", tone: "bad", label: "Cancelled", title: time ? `The issuer cancelled it. Checked at ${time}.` : "The issuer cancelled it." };
     }
     if (!record?.revocable) return { state: "active", tone: "ok", label: "Valid", title: "The issuer cannot cancel this document." };
@@ -462,9 +415,9 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
   // A document's status as last checked (the list itself has none)
   const withCheckedStatus = (c) => {
-    const check = statusChecks[c?.id];
-    if (check?.state === "revoked") return { ...c, revocationStatus: "revoked", status: "revoked" };
-    if (check?.state === "active") return { ...c, revocationStatus: "active" };
+    const check = statusChecks[c?.referent];
+    if (check?.state === "revoked") return { ...c, revocation_status: "revoked", status: "revoked" };
+    if (check?.state === "active") return { ...c, revocation_status: "active" };
     return c;
   };
 
@@ -472,8 +425,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     const deduped = deduplicateCredentials(credentials);
     return deduped.filter(
       (c) =>
-        (c.credentialDefinition || c.type || "").toLowerCase().includes(filterQuery.toLowerCase()) ||
-        (c.issuerName || c.issuer || "").toLowerCase().includes(filterQuery.toLowerCase())
+        formatCredentialTitle(c).toLowerCase().includes(filterQuery.toLowerCase()) ||
+        (c.issuer_alias || "").toLowerCase().includes(filterQuery.toLowerCase())
     );
   }, [credentials, filterQuery]);
 
@@ -511,33 +464,33 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
   const offerColumns = [
     {
       title: "Document",
-      dataIndex: "credentialDefinition",
-      key: "credentialDefinition",
+      dataIndex: "schema_name",
+      key: "schema_name",
       width: 220,
-      render: (d, r) => (
+      render: (_, r) => (
         <strong style={{ color: "var(--text-primary)" }}>
-          {d || r.schemaName || r.schema_name || r.comment || "Digital document"}
+          {formatCredentialTitle(r) || r.comment || "Digital document"}
         </strong>
       ),
     },
     {
       title: "Issued by",
-      dataIndex: "senderName",
-      key: "senderName",
+      dataIndex: "issuer_alias",
+      key: "issuer_alias",
       width: 210,
       render: (n, r) => {
-        const matchingConn = connections.find((c) => c.connection_id === r.connection_id || c.id === r.connection_id);
-        const name = n || r.issuerName || matchingConn?.their_label || matchingConn?.alias || "Issuer";
+        const matchingConn = r.connection_id && connections.find((c) => c.connection_id === r.connection_id || c.id === r.connection_id);
+        const name = n || matchingConn?.their_label || matchingConn?.alias || "Unknown issuer";
         return <span>{name}</span>;
       },
     },
     {
       title: "Information included",
-      dataIndex: "attributes",
-      key: "attributes",
+      dataIndex: "attrs",
+      key: "attrs",
       width: 220,
-      render: (attrs, r) => {
-        const claims = attrs || r.raw_attributes || r.claims || r.raw?.cred_offer?.credential_preview?.attributes || {};
+      render: (attrs) => {
+        const claims = attrs || {};
         let count = 0;
         let keys = "";
         if (Array.isArray(claims)) {
@@ -556,8 +509,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     },
     {
       title: "Offered on",
-      dataIndex: "createdAt",
-      key: "createdAt",
+      dataIndex: "created_at",
+      key: "created_at",
       width: 130,
       render: (d) => <span style={{ whiteSpace: "nowrap" }}>{d ? new Date(d).toLocaleDateString() : "Recent"}</span>,
     },
@@ -582,7 +535,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
         const isReadyToStore = status === "store";
         if (!["action_needed", "store"].includes(status)) {
           return (
-            <Button size="small" icon={<EyeOutlined />} onClick={() => setSelectedOfferForReview(record)}>
+            <Button size="small" icon={<EyeOutlined />} onClick={() => setReviewOfferId(record.cred_ex_id)}>
               View
             </Button>
           );
@@ -593,7 +546,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             <Button
               size="small"
               icon={<EyeOutlined />}
-              onClick={() => setSelectedOfferForReview(record)}
+              onClick={() => setReviewOfferId(record.cred_ex_id)}
             >
               Review
             </Button>
@@ -601,15 +554,15 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               type="primary"
               size="small"
               icon={<CheckCircleOutlined />}
-              onClick={() => handleAcceptOffer(record.id)}
+              onClick={() => handleAcceptOffer(record)}
               style={{ background: "var(--primary-color)", borderColor: "var(--primary-color)" }}
             >
               {isReadyToStore ? "Save to wallet" : "Accept"}
             </Button>
-            <Popconfirm
+            {!isReadyToStore && <Popconfirm
               title="Decline this document?"
               description="The organization will be told that you declined it."
-              onConfirm={() => handleDeclineOffer(record.id)}
+              onConfirm={() => handleDeclineOffer(record.cred_ex_id)}
               okText="Decline"
               cancelText="Cancel"
               okButtonProps={{ danger: true }}
@@ -617,7 +570,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               <Button size="small" danger>
                 Decline
               </Button>
-            </Popconfirm>
+            </Popconfirm>}
           </Space>
         );
       },
@@ -651,13 +604,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
       key: "requestedAttributes",
       width: 260,
       render: (attrs, record) => {
-        let displayAttrs = attrs || [];
-        if (displayAttrs.length === 0 && credentials.length > 0) {
-          const matching = credentials.find((c) =>
-            record.name && c.credentialDefinition?.toLowerCase().includes(record.name.toLowerCase())
-          ) || credentials[0];
-          if (matching?.attrs) displayAttrs = Object.keys(matching.attrs);
-        }
+        const displayAttrs = [...(attrs || []), ...record.requestedPredicates.map((p) => p.name)];
         const cleanTags = getCleanClaimTags(displayAttrs);
         return (
           <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
@@ -692,7 +639,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             type="primary"
             size="small"
             icon={<AuditOutlined />}
-            onClick={() => setSelectedProofForReview(record)}
+            onClick={() => reviewProof(record)}
             style={{ background: "var(--primary-dark)", borderColor: "var(--primary-color)", fontWeight: 600 }}
           >
             Review
@@ -716,7 +663,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             {t || r.peerName || r.alias || "Connected organization"}
           </strong>
           <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-            {r.role ? roleLabel(r.role) : t?.includes("Issuer") || r.peerName?.includes("Issuer") ? roleLabel("issuer") : roleLabel("verifier")}
+            {r.peer_role ? roleLabel(r.peer_role) : "Unknown role"}
           </span>
         </div>
       ),
@@ -765,18 +712,22 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
     connections: pageTitle("holder", "Connections"),
   };
 
-  // Proof Request satisfaction analysis
-  const currentProofCredential =
-    credentials.find((c) => c.id === selectedCredentialIdForProof) || credentials[0];
-  let requestedAttrs = selectedProofForReview?.requestedAttributes || [];
-  if (requestedAttrs.length === 0 && currentProofCredential?.attrs) {
-    requestedAttrs = Object.keys(currentProofCredential.attrs);
-  }
+  const eligibleCredentials = credentials.filter((credential) =>
+    canUseCredential(credential, statusChecks[credential.referent])
+  );
+  const currentProofCredential = eligibleCredentials.find((c) => c.referent === selectedCredentialIdForProof);
+  const requestedAttrs = selectedProofForReview?.requestedAttributes || [];
   const requestedPredicates = selectedProofForReview?.requestedPredicates || [];
-  const missingAttrs = requestedAttrs.filter(
+  const missingAttrs = [...new Set([...requestedAttrs, ...requestedPredicates.map((p) => p.name)])].filter(
     (a) => getCredentialClaimValue(currentProofCredential, a) === undefined
   );
-  const isFullMatch = requestedAttrs.length > 0 && missingAttrs.length === 0;
+  const currentRequest = proofRequests.find((request) => request.id === selectedProofForReview?.id);
+  const unchanged = currentRequest?.status === "action_needed" &&
+    currentRequest.connection_id === selectedProofForReview.connection_id &&
+    currentRequest.verifierName === selectedProofForReview.verifierName &&
+    JSON.stringify(currentRequest.attributeGroups) === JSON.stringify(selectedProofForReview.attributeGroups) &&
+    JSON.stringify(currentRequest.requestedPredicates) === JSON.stringify(selectedProofForReview.requestedPredicates);
+  const canShare = unchanged && selectedProofForReview.valid && currentProofCredential && missingAttrs.length === 0;
 
   return (
     <DashboardLayout title={tabTitles[activeTab] || PORTAL_NAMES.holder} role="holder" actions={didBadgeAction}>
@@ -1083,7 +1034,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             <div className="wallet-cards-grid">
               {filteredCredentials.map((cred, idx) => (
                 <div
-                  key={cred.id}
+                  key={cred.referent}
                   className={`cyber-wallet-card card-gradient-${(idx % 3) + 1}`}
                   onClick={() => setSelectedCredentialForView(cred)}
                 >
@@ -1093,8 +1044,8 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
                   <div className="wallet-card-top">
                     <div>
-                      <span className="wallet-issuer-name">{cred.issuerName || cred.issuer}</span>
-                      <h3 className="wallet-cred-name">{cred.credentialDefinition || cred.type}</h3>
+                      <span className="wallet-issuer-name">{cred.issuer_alias || cred.issuer_did}</span>
+                      <h3 className="wallet-cred-name">{formatCredentialTitle(cred)}</h3>
                     </div>
                     <div className="wallet-chip-icon">
                       <SafetyCertificateOutlined />
@@ -1103,7 +1054,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
                   <div className="wallet-card-middle">
                     <span className="wallet-did-label">ISSUER DID</span>
-                    <p className="wallet-did-val">{cred.issuerDid || cred.issuer}</p>
+                    <p className="wallet-did-val">{cred.issuer_did}</p>
                   </div>
 
                   <div className="wallet-card-bottom">
@@ -1122,7 +1073,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                       );
                     })()}
                     <span className="wallet-date">
-                      Issued: {new Date(cred.issueDate || cred.issuedAt).toLocaleDateString()}
+                      Issued: {new Date(cred.issuance_date).toLocaleDateString()}
                     </span>
                   </div>
                 </div>
@@ -1142,29 +1093,29 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                 columns={[
                   {
                     title: "Document",
-                    dataIndex: "credentialDefinition",
-                    key: "credentialDefinition",
+                    dataIndex: "schema_name",
+                    key: "schema_name",
                     width: 220,
-                    render: (d, r) => <strong>{d || r.type}</strong>,
+                    render: (_, r) => <strong>{formatCredentialTitle(r)}</strong>,
                   },
                   {
                     title: "Issued by",
-                    dataIndex: "issuerName",
-                    key: "issuerName",
+                    dataIndex: "issuer_alias",
+                    key: "issuer_alias",
                     width: 190,
-                    render: (n, r) => <span>{n || r.issuer}</span>,
+                    render: (n, r) => <span>{n || r.issuer_did}</span>,
                   },
                   {
                     title: "Issued on",
-                    dataIndex: "issueDate",
-                    key: "issueDate",
+                    dataIndex: "issuance_date",
+                    key: "issuance_date",
                     width: 120,
-                    render: (d, r) => <span>{new Date(d || r.issuedAt).toLocaleDateString()}</span>,
+                    render: (d) => <span>{new Date(d).toLocaleDateString()}</span>,
                   },
                   {
                     title: "Status",
-                    dataIndex: "revocationStatus",
-                    key: "revocationStatus",
+                    dataIndex: "revocation_status",
+                    key: "revocation_status",
                     width: 160,
                     // "Valid" only after a check said so, or for a document that cannot be cancelled.
                     render: (_, record) => {
@@ -1173,7 +1124,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                         return (
                           <Space size={4}>
                             <StatusTag tone={st.tone} label={st.label} title={st.title} />
-                            <Button type="link" size="small" style={{ padding: 0 }} onClick={() => checkCredentialStatus(record.id)}>
+                            <Button type="link" size="small" style={{ padding: 0 }} onClick={() => checkCredentialStatus(record.referent)}>
                               Retry
                             </Button>
                           </Space>
@@ -1206,7 +1157,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                               </div>
                             </div>
                           }
-                          onConfirm={() => handleRemoveCredential(record.id)}
+                          onConfirm={() => handleRemoveCredential(record.referent)}
                           okText="Remove"
                           cancelText="Cancel"
                           okButtonProps={{ danger: true }}
@@ -1219,7 +1170,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                     ),
                   },
                 ]}
-                rowKey="id"
+                rowKey="referent"
                 pagination={false}
                 className="issuance-table"
                 scroll={{ x: 850 }}
@@ -1244,10 +1195,13 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               {offers.length > 0 && <Tag color="blue">Needs your answer</Tag>}
             </div>
 
-            <Table
+            {offersError ? (
+              <Alert type="error" showIcon message="Document offers could not be loaded."
+                action={<Button onClick={() => loadData()}>Retry</Button>} />
+            ) : <Table
               dataSource={offers}
               columns={offerColumns}
-              rowKey="id"
+              rowKey="cred_ex_id"
               loading={loading}
               pagination={false}
               className="issuance-table"
@@ -1255,7 +1209,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               locale={{
                 emptyText: "No documents offered yet. We will let you know when an organization offers you one.",
               }}
-            />
+            />}
           </div>
         )}
 
@@ -1357,7 +1311,10 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               </div>
             </div>
 
-            <Table
+            {proofsError ? (
+              <Alert type="error" showIcon message="Verification requests could not be loaded."
+                action={<Button onClick={() => loadData()}>Retry</Button>} />
+            ) : <Table
               dataSource={proofRequests}
               columns={proofColumns}
               rowKey="id"
@@ -1368,7 +1325,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
               locale={{
                 emptyText: "No verification requests yet."
               }}
-            />
+            />}
           </div>
         )}
 
@@ -1419,7 +1376,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             </div>
           }
           open={!!selectedOfferForReview}
-          onCancel={() => setSelectedOfferForReview(null)}
+          onCancel={() => setReviewOfferId(null)}
           maskClosable={true}
           keyboard={true}
           footer={null}
@@ -1427,19 +1384,13 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
           destroyOnHidden
         >
           {selectedOfferForReview && (() => {
-            const matchingConn = connections.find(
+            const matchingConn = selectedOfferForReview.connection_id && connections.find(
               (c) =>
                 c.connection_id === selectedOfferForReview.connection_id ||
                 c.id === selectedOfferForReview.connection_id
             );
 
-            const claimsObj =
-              selectedOfferForReview.attributes ||
-              selectedOfferForReview.raw_attributes ||
-              selectedOfferForReview.claims ||
-              selectedOfferForReview.raw?.cred_offer?.credential_preview?.attributes ||
-              selectedOfferForReview.raw?.cred_preview?.attributes ||
-              {};
+            const claimsObj = selectedOfferForReview.attrs || {};
             let claimEntries = [];
             if (Array.isArray(claimsObj)) {
               claimEntries = claimsObj.map((item, idx) => {
@@ -1453,22 +1404,18 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
             }
 
             const credName =
-              selectedOfferForReview.credentialDefinition ||
-              selectedOfferForReview.schemaName ||
-              selectedOfferForReview.schema_name ||
+              formatCredentialTitle(selectedOfferForReview) ||
               selectedOfferForReview.comment ||
               "Digital document";
 
             const issuerAuthority =
-              selectedOfferForReview.senderName ||
-              selectedOfferForReview.issuerName ||
+              selectedOfferForReview.issuer_alias ||
               matchingConn?.their_label ||
               matchingConn?.alias ||
-              "Issuer";
+              "Unknown issuer";
 
             const issuerDid =
-              selectedOfferForReview.senderDid ||
-              selectedOfferForReview.issuerDid ||
+              selectedOfferForReview.issuer_did ||
               matchingConn?.their_did ||
               "Not available";
 
@@ -1524,25 +1471,25 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                 </div>
 
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}>
-                  <Button onClick={() => setSelectedOfferForReview(null)}>Close</Button>
-                  <Popconfirm
+                  <Button onClick={() => setReviewOfferId(null)}>Close</Button>
+                  {selectedOfferForReview.status === "action_needed" && <Popconfirm
                     title="Decline this document?"
                     description="The organization will be told that you declined it."
-                    onConfirm={() => handleDeclineOffer(selectedOfferForReview.id)}
+                    onConfirm={() => handleDeclineOffer(selectedOfferForReview.cred_ex_id)}
                     okText="Decline"
                     cancelText="Cancel"
                     okButtonProps={{ danger: true }}
                   >
                     <Button danger>Decline</Button>
-                  </Popconfirm>
-                  <Button
+                  </Popconfirm>}
+                  {["store", "action_needed"].includes(selectedOfferForReview.status) && <Button
                     type="primary"
                     icon={<CheckCircleOutlined />}
-                    onClick={() => handleAcceptOffer(selectedOfferForReview.id)}
+                    onClick={() => handleAcceptOffer(selectedOfferForReview)}
                     style={{ background: "var(--primary-color)", borderColor: "var(--primary-color)" }}
                   >
-                    Accept
-                  </Button>
+                    {selectedOfferForReview.status === "store" ? "Save to wallet" : "Accept"}
+                  </Button>}
                 </div>
               </div>
             );
@@ -1599,15 +1546,18 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                   Choose the document to share from:
                 </label>
                 <Select
-                  value={selectedCredentialIdForProof}
+                  value={currentProofCredential?.referent}
+                  placeholder="Select a valid document"
+                  aria-label="Document to share from"
                   onChange={setSelectedCredentialIdForProof}
                   style={{ width: "100%" }}
                 >
-                  {credentials.map((c) => {
-                    const matchCount = requestedAttrs.filter((a) => getCredentialClaimValue(c, a) !== undefined).length;
+                  {eligibleCredentials.map((c) => {
+                    const names = [...requestedAttrs, ...requestedPredicates.map((p) => p.name)];
+                    const matchCount = names.filter((a) => getCredentialClaimValue(c, a) !== undefined).length;
                     return (
-                      <Option key={c.id} value={c.id}>
-                        {c.credentialDefinition || c.type} — Issued by {c.issuerName || c.issuer} ({matchCount}/{requestedAttrs.length} claims match)
+                      <Option key={c.referent} value={c.referent}>
+                        {formatCredentialTitle(c)} — Issued by {c.issuer_alias || c.issuer_did} ({matchCount}/{names.length} claims match)
                       </Option>
                     );
                   })}
@@ -1615,17 +1565,22 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
 
                 {/* Satisfaction status alert */}
                 <div style={{ marginTop: 8 }}>
-                  {isFullMatch ? (
-                    <div className="satisfaction-banner match">
-                      <CheckCircleFilled style={{ color: "var(--success-text)" }} />
-                      <span>This document has all {requestedAttrs.length} details asked for.</span>
-                    </div>
-                  ) : (
+                  {!unchanged ? (
+                    <Alert type="warning" message="This request changed or is unavailable. Close and review it again." />
+                  ) : !selectedProofForReview.valid ? (
+                    <Alert type="warning" message="This request has no usable proof details." />
+                  ) : !currentProofCredential ? (
+                    <Alert type="info" message="Choose a valid document. Cancelled and unchecked documents cannot be shared."
+                      description="You can retry failed checks under My documents." />
+                  ) : missingAttrs.length > 0 ? (
                     <div className="satisfaction-banner partial">
                       <ExclamationCircleOutlined style={{ color: "var(--warning-text)" }} />
-                      <span>
-                        Missing {missingAttrs.length} detail(s): <strong>{missingAttrs.join(", ")}</strong>. Choose another document if you have one.
-                      </span>
+                      <span>Missing details: <strong>{missingAttrs.join(", ")}</strong>. Choose another document.</span>
+                    </div>
+                  ) : (
+                    <div className="satisfaction-banner match">
+                      <CheckCircleFilled style={{ color: "var(--success-text)" }} />
+                      <span>This document contains the requested details.</span>
                     </div>
                   )}
                 </div>
@@ -1636,7 +1591,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                 <h4 style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 8, color: "var(--text-primary)" }}>
                   What you will share
                 </h4>
-                <div className="claims-table-wrapper">
+                {requestedAttrs.length > 0 && <div className="claims-table-wrapper">
                   <table className="claims-review-table">
                     <thead>
                       <tr>
@@ -1646,48 +1601,36 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                       </tr>
                     </thead>
                     <tbody>
-                      {requestedAttrs.map((attr) => {
-                        const val = getCredentialClaimValue(currentProofCredential, attr);
-                        const hasVal = val !== undefined;
-                        const isRevealed = revealedAttributes[attr] !== false;
-
+                      {selectedProofForReview.attributeGroups.map(({ referent, names }) => {
+                        const revealed = revealedAttributes[referent] === true;
                         return (
-                          <tr key={attr}>
-                            <td className="claim-key">{attr}</td>
+                          <tr key={referent}>
+                            <td className="claim-key">
+                              {names.join(", ")}
+                              {names.length > 1 && <div>These details are shared or hidden together.</div>}
+                            </td>
                             <td className="claim-val">
-                              {hasVal ? (
-                                isRevealed ? (
-                                  String(val)
-                                ) : (
-                                  <span style={{ color: "var(--text-muted)", fontStyle: "italic" }}>
-                                    Not shown (only the check result)
-                                  </span>
-                                )
-                              ) : (
-                                <Tag color="error">Not in this document</Tag>
-                              )}
+                              {revealed ? names.map((name) => (
+                                <div key={name}>{String(getCredentialClaimValue(currentProofCredential, name) ?? "Unavailable")}</div>
+                              )) : "Not shown"}
                             </td>
                             <td style={{ textAlign: "right" }}>
-                              {hasVal ? (
-                                <Switch
-                                  size="small"
-                                  checked={isRevealed}
-                                  onChange={(checked) =>
-                                    setRevealedAttributes((prev) => ({ ...prev, [attr]: checked }))
-                                  }
-                                  checkedChildren="Reveal"
-                                  unCheckedChildren="Hide"
-                                />
-                              ) : (
-                                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Unavailable</span>
-                              )}
+                              <Switch
+                                aria-label={names.join(", ")}
+                                checked={revealed}
+                                onChange={(checked) =>
+                                  setRevealedAttributes((prev) => ({ ...prev, [referent]: checked }))
+                                }
+                                checkedChildren="Reveal"
+                                unCheckedChildren="Hide"
+                              />
                             </td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
-                </div>
+                </div>}
 
                 {/* Predicate conditions if any */}
                 {requestedPredicates.length > 0 && (
@@ -1739,7 +1682,7 @@ const HolderDashboard = ({ activeTab = "dashboard" }) => {
                 >
                   <Button danger>Decline</Button>
                 </Popconfirm>
-                <ActionButton type="primary" icon={<SendOutlined />} onAction={handlePresentProof}>
+                <ActionButton type="primary" disabled={!canShare} icon={<SendOutlined />} onAction={handlePresentProof}>
                   Share these details
                 </ActionButton>
               </div>

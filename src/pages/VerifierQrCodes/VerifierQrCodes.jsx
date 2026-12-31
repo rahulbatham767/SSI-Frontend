@@ -1,3 +1,4 @@
+import { verificationState } from "../../contracts/verifier.js";
 import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
@@ -376,8 +377,10 @@ const VerifierQrCodes = () => {
                   // The holder declined, or their wallet could not answer: nothing was checked
                   if (["abandoned", "declined", "rejected", "deleted"].includes(state)) return <Tag color="orange">Not shared</Tag>;
                   if (["cancelled", "expired"].includes(state)) return <Tag>Closed unanswered</Tag>;
-                  if (v.verified === true) return <Tag color="green">Verified</Tag>;
-                  if (v.verified === false && ["done", "verified", "presentation-received"].includes(state)) return <Tag color="red">Not valid</Tag>;
+                  const verdict = verificationState(v);
+                  if (verdict === "verified") return <Tag color="green">Verified</Tag>;
+                  if (verdict === "not_verified") return <Tag color="red">Not verified</Tag>;
+                  if (verdict === "presentation_received") return <Tag>Awaiting verification</Tag>;
                   return <Tag>Waiting for the person</Tag>;
                 },
               },

@@ -35,22 +35,15 @@ export default function CredentialDetailsModal({ open, visible, onClose, credent
   const rawJson = JSON.stringify(credential, null, 2);
 
   const rawState = String(
-    credential.raw?.state ||
-    credential.state ||
-    credential.raw?.display_status ||
-    credential.displayStatus ||
-    credential.status ||
-    ""
+    credential.lifecycle === "stored"
+      ? "stored"
+      : credential.state || credential.status || ""
   ).toLowerCase().replace(/_/g, "-");
 
-  const errorMsg =
-    credential.errorMsg ||
-    credential.error_msg ||
-    credential.raw?.error_msg ||
-    credential.raw?.cred_ex_record?.error_msg;
+  const errorMsg = credential.status_reason || credential.error_msg;
 
   const isRevoked =
-    credential.revocationStatus === "revoked" ||
+    credential.revocation_status === "revoked" ||
     credential.status === "revoked" ||
     rawState === "deleted" ||
     rawState === "revoked";
@@ -66,8 +59,10 @@ export default function CredentialDetailsModal({ open, visible, onClose, credent
     Boolean(errorMsg);
 
   const isAccepted =
+    credential.lifecycle === "stored" ||
     credential.status === "accepted" ||
     credential.status === "issued" ||
+    credential.status === "active" ||
     [
       "credential-acked",
       "credential-issued",
@@ -76,21 +71,10 @@ export default function CredentialDetailsModal({ open, visible, onClose, credent
       "issued",
       "stored",
       "accepted",
+      "active",
     ].includes(rawState);
 
-  const claims =
-    credential.attributes ||
-    credential.attrs ||
-    credential.claims ||
-    credential.raw_attributes ||
-    credential.raw?.cred_preview?.attributes ||
-    credential.raw?.cred_offer?.credential_preview?.attributes ||
-    credential.raw?.cred_proposal?.credential_preview?.attributes ||
-    credential.raw?.by_format?.cred_offer?.anoncreds?.attributes ||
-    credential.raw?.by_format?.cred_issue?.anoncreds?.attributes ||
-    credential.raw?.attributes ||
-    credential.raw?.attrs ||
-    {};
+  const claims = credential.attrs || {};
   let claimsArray = [];
   if (Array.isArray(claims)) {
     claimsArray = claims.map((item, idx) => {
@@ -109,25 +93,8 @@ export default function CredentialDetailsModal({ open, visible, onClose, credent
     }));
   }
 
-  const credDefId =
-    (credential.credentialDefinitionId && credential.credentialDefinitionId !== "N/A" ? credential.credentialDefinitionId : null) ||
-    credential.cred_def_id ||
-    credential.credDefId ||
-    credential.raw?.by_format?.cred_offer?.anoncreds?.cred_def_id ||
-    credential.raw?.by_format?.cred_offer?.indy?.cred_def_id ||
-    credential.raw?.by_format?.cred_issue?.anoncreds?.cred_def_id ||
-    credential.raw?.by_format?.cred_issue?.indy?.cred_def_id ||
-    credential.raw?.cred_def_id ||
-    credential.raw?.credential_definition_id ||
-    "N/A";
-
-  const issueDateRaw =
-    credential.issuedAt ||
-    credential.created_at ||
-    credential.issuanceDate ||
-    credential.issue_date ||
-    credential.raw?.created_at ||
-    credential.raw?.updated_at;
+  const credDefId = credential.cred_def_id || "N/A";
+  const issueDateRaw = credential.issuance_date || credential.created_at;
 
   const displayDate = issueDateRaw ? new Date(issueDateRaw).toLocaleString() : "N/A";
 
@@ -174,10 +141,12 @@ export default function CredentialDetailsModal({ open, visible, onClose, credent
       <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <div>
           <Text strong style={{ fontSize: 16, display: "block" }}>
-            {credential.credentialDefinition || credential.schema || credential.type || credential.schemaName || "Verifiable Credential"}
+            {credential.cred_def_tag && credential.cred_def_tag !== "default"
+              ? `${credential.schema_name || "Verifiable Credential"} (${credential.cred_def_tag})`
+              : (credential.schema_name || "Verifiable Credential")}
           </Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            Issued by {credential.issuer || credential.issuerName || credential.issuerDid || "Trusted Authority"}
+            Issued by {credential.issuer_alias || credential.issuer_did || "Trusted Authority"}
           </Text>
         </div>
         <Space>

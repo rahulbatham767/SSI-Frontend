@@ -810,6 +810,10 @@ const LoginPage = ({ role: propRole, initialMode = "login" }) => {
       setRegError("Enter your mobile number.");
       return;
     }
+    if (activeRole === "holder" && !regForm.dob?.trim()) {
+      setRegError("Enter your date of birth.");
+      return;
+    }
     const cleanFirstName = regForm.first_name?.trim() || undefined;
     const cleanLastName = regForm.last_name?.trim() || undefined;
     const cleanFullName = cleanFirstName ? `${cleanFirstName} ${cleanLastName || ""}`.trim() : undefined;
@@ -1861,7 +1865,9 @@ const LoginPage = ({ role: propRole, initialMode = "login" }) => {
 
                         <div className="form-row-2">
                           <div className="form-group-custom">
-                            <label htmlFor="reg-dob">Date of Birth</label>
+                            <label htmlFor="reg-dob">
+                              Date of Birth <span className="required-star">*</span>
+                            </label>
                             <div className="input-wrapper-custom">
                               <CalendarOutlined className="input-icon-custom" />
                               <input

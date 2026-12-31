@@ -323,7 +323,15 @@ const authSlice = createSlice({
           clearSession();
         }
       })
-      // Logout
+      // Logout: clear client session immediately on pending so dashboards unmount before the cookie is revoked
+      .addCase(logoutUser.pending, (state) => {
+        state.user = null;
+        state.token = null;
+        state.activePortal = null;
+        state.loading = false;
+        state.error = null;
+        clearSession();
+      })
       .addCase(logoutUser.fulfilled, (state) => {
         state.user = null;
         state.token = null;

@@ -1,3 +1,4 @@
+import { matchesSchema } from "../../../contracts/issuer.js";
 import React, { useState, useEffect } from "react";
 import {
   Modal,
@@ -76,23 +77,9 @@ export default function ViewTemplateModal({ open, visible, onClose, schema, cred
     [];
 
   const [resolvedAttributes, setResolvedAttributes] = useState(initialAttributes);
-  const seqNo = ledgerSchemaData?.seqNo || schema?.seqNo || schema?.raw?.seqNo || (parts[3] ? "1001" : null);
+  const seqNo = ledgerSchemaData?.seqNo || schema?.seqNo || schema?.raw?.seqNo || null;
 
-  // Derive Credential Definition ID matching this schema
-  const matchedCredDef =
-    credDef ||
-    credDefs?.find(
-      (cd) =>
-        cd.schemaId === schemaId ||
-        cd.schema_id === schemaId ||
-        (seqNo && String(cd.seqNo) === String(seqNo)) ||
-        (cd.id && seqNo && cd.id.includes(`:${seqNo}:`)) ||
-        (cd.seqNo && schemaId && schemaId.includes(`:${cd.seqNo}:`)) ||
-        (schemaName && cd.schemaName && cd.schemaName.toLowerCase() === schemaName.toLowerCase()) ||
-        (schemaName && cd.tag && (cd.tag.toLowerCase() === schemaName.toLowerCase() || schemaName.toLowerCase().includes(cd.tag.toLowerCase()) || cd.tag.toLowerCase().includes(schemaName.toLowerCase()))) ||
-        (schema?.attributes && cd.attributes && schema.attributes.length > 0 && cd.attributes.length > 0 && schema.attributes.every((a) => cd.attributes.includes(a)))
-    );
-
+  const matchedCredDef = credDef || credDefs.find((cd) => matchesSchema(schema, cd));
   const effectiveCredDefId =
     matchedCredDef?.id ||
     matchedCredDef?.cred_def_id ||
@@ -101,9 +88,7 @@ export default function ViewTemplateModal({ open, visible, onClose, schema, cred
     schema?.cred_def_id ||
     schema?.credentialDefinitionId ||
     schema?.credential_definition_id ||
-    (seqNo && formattedIssuerDid
-      ? `${formattedIssuerDid.replace(/^did:sov:/, "")}:3:CL:${seqNo}:${matchedCredDef?.tag || "default"}`
-      : null);
+    null;
 
   const credDefTag =
     matchedCredDef?.tag ||
@@ -387,25 +372,49 @@ export default function ViewTemplateModal({ open, visible, onClose, schema, cred
               </div>
             ) : (
               <div className="attributes-grid-container">
-                {displayAttributes.map((attr, idx) => (
-                  <div key={idx} className="attribute-item-card">
-                    <div className="attribute-pill-left">
-                      <span className="attribute-index-tag">#{idx + 1}</span>
-                      <Tooltip title={`Claim Name: ${attr}`}>
-                        <span className="attribute-name-text">{attr}</span>
-                      </Tooltip>
-                    </div>
-                    <Tooltip title="Copy detail name">
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<CopyOutlined style={{ fontSize: 12, color: "var(--text-muted)" }} />}
-                        onClick={() => copyToClipboard(attr, `Attribute '${attr}'`)}
-                        style={{ width: 22, height: 22, minWidth: 22, padding: 0 }}
-                      />
-                    </Tooltip>
-                  </div>
-                ))}
+                {(() => {
+                  const reqList = schema?.required_holder_attributes || schema?.requiredHolderAttributes || [];
+                  const reqSet = new Set(
+                    (Array.isArray(reqList) ? reqList : [])
+                      .map((f) => (typeof f === "string" ? f : f?.name))
+                      .filter(Boolean)
+                      .map((s) => s.toLowerCase())
+                  );
+                  return displayAttributes.map((attr, idx) => {
+                    const isMandatory = reqSet.has(String(attr).toLowerCase());
+                    return (
+                      <div key={idx} className="attribute-item-card">
+                        <div className="attribute-pill-left">
+                          <span className="attribute-index-tag">#{idx + 1}</span>
+                          <Tooltip title={isMandatory ? `Mandatory (holder must fill): ${attr}` : `Claim Name: ${attr}`}>
+                            <span className="attribute-name-text">
+                              {attr}
+                              {isMandatory && (
+                                <span style={{ color: "#ef4444", fontWeight: 700, marginLeft: 3 }}>*</span>
+                              )}
+                            </span>
+                          </Tooltip>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          {isMandatory && (
+                            <Tag color="red" style={{ margin: 0, fontSize: 11 }}>
+                              Mandatory
+                            </Tag>
+                          )}
+                          <Tooltip title="Copy detail name">
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<CopyOutlined style={{ fontSize: 12, color: "var(--text-muted)" }} />}
+                              onClick={() => copyToClipboard(attr, `Attribute '${attr}'`)}
+                              style={{ width: 22, height: 22, minWidth: 22, padding: 0 }}
+                            />
+                          </Tooltip>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             )}
           </div>

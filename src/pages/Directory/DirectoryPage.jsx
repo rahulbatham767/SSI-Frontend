@@ -11,7 +11,8 @@ import {
 } from "@ant-design/icons";
 import DashboardLayout from "../../layouts/DashboardLayout/DashboardLayout";
 import { useAuth } from "../../context/AuthContext";
-import { directoryApi } from "../../services/api/index.js";
+import { directoryApi, connectionsApi } from "../../services/api/index.js";
+import { holderService } from "../../services/apiClient";
 import { describeApiError } from "../../utils/apiErrors";
 import RequestDocumentModal from "../../components/modals/RequestDocumentModal/RequestDocumentModal";
 import "./DirectoryPage.css";
@@ -21,6 +22,9 @@ export const DirectoryPage = () => {
   const isVerifier = user?.role === "verifier";
 
   const [issuers, setIssuers] = useState([]);
+  const [connections, setConnections] = useState([]);
+  const [connectedIds, setConnectedIds] = useState(() => new Set());
+  const [heldSchemaIds, setHeldSchemaIds] = useState(() => new Set());
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [connectingId, setConnectingId] = useState(null);
@@ -36,7 +40,11 @@ export const DirectoryPage = () => {
   const fetchIssuers = async () => {
     setLoading(true);
     try {
-      const res = await directoryApi.getIssuers();
+      const [res, connRes, credsRes] = await Promise.all([
+        directoryApi.getIssuers(),
+        !isVerifier ? connectionsApi.listConnections().catch(() => null) : Promise.resolve(null),
+        !isVerifier ? holderService.getCredentials().catch(() => null) : Promise.resolve(null),
+      ]);
       const list = res?.data?.results || res?.data?.issuers || res?.data || [];
       // The API sends organization_name; keep one display name per organization
       setIssuers(
@@ -45,6 +53,21 @@ export const DirectoryPage = () => {
           name: i.organization_name || i.organizationName || i.name || i.username || "",
           sector: i.sector || "",
         }))
+      );
+      const connList = connRes?.data?.results || connRes?.data?.connections || connRes?.data || [];
+      setConnections(Array.isArray(connList) ? connList : []);
+      const credList = Array.isArray(credsRes?.data) ? credsRes.data : [];
+      setHeldSchemaIds(
+        new Set(
+          credList
+            .filter(
+              (c) =>
+                !["revoked", "cancelled"].includes(String(c?.revocation_status || "").toLowerCase()) &&
+                !["revoked", "cancelled"].includes(String(c?.status || "").toLowerCase())
+            )
+            .map((c) => c.schema_id)
+            .filter(Boolean)
+        )
       );
     } catch (err) {
       setIssuers([]);
@@ -58,13 +81,38 @@ export const DirectoryPage = () => {
     fetchIssuers();
   }, []);
 
+  const isIssuerConnected = (issuer) => {
+    if (!issuer) return false;
+    if (connectedIds.has(issuer.id)) return true;
+    return connections.some((c) => {
+      const state = String(c.state || "").toLowerCase();
+      const rfcState = String(c.rfc23_state || c.rfc23State || "").toLowerCase();
+      if (!["active", "completed", "response"].includes(state) && rfcState !== "completed") {
+        return false;
+      }
+      const theirDid = c.their_public_did || c.theirPublicDid;
+      const theirLabel = c.their_label || c.theirLabel;
+      const alias = c.alias || "";
+      return (
+        (issuer.did && theirDid === issuer.did) ||
+        (issuer.name && (theirLabel === issuer.name || alias === `Connection to ${issuer.name}`)) ||
+        (issuer.username && theirLabel === issuer.username)
+      );
+    });
+  };
+
   const handleConnect = async (issuer) => {
     setConnectingId(issuer.id);
     try {
       await directoryApi.connectToIssuer(issuer.id, {
         alias: `Connection to ${issuer.name || issuer.organization || "Issuer"}`,
       });
+      setConnectedIds((prev) => new Set(prev).add(issuer.id));
       message.success(`Connection request sent to ${issuer.name || "the organization"}`);
+      connectionsApi.listConnections().then((connRes) => {
+        const connList = connRes?.data?.results || connRes?.data?.connections || connRes?.data || [];
+        if (Array.isArray(connList)) setConnections(connList);
+      }).catch(() => {});
     } catch (err) {
       message.error(err?.message || "The connection request could not be sent");
     } finally {
@@ -173,16 +221,27 @@ export const DirectoryPage = () => {
                   ...(isVerifier
                     ? []
                     : [
-                        <Button
-                          key="connect"
-                          type="primary"
-                          icon={<WalletOutlined />}
-                          loading={connectingId === issuer.id}
-                          onClick={() => handleConnect(issuer)}
-                          className="directory-action-btn directory-action-primary"
-                        >
-                          Connect
-                        </Button>,
+                        isIssuerConnected(issuer) ? (
+                          <Button
+                            key="connect"
+                            disabled
+                            icon={<CheckCircleOutlined />}
+                            className="directory-action-btn"
+                          >
+                            Connected
+                          </Button>
+                        ) : (
+                          <Button
+                            key="connect"
+                            type="primary"
+                            icon={<WalletOutlined />}
+                            loading={connectingId === issuer.id}
+                            onClick={() => handleConnect(issuer)}
+                            className="directory-action-btn directory-action-primary"
+                          >
+                            Connect
+                          </Button>
+                        ),
                       ]),
                 ]}
               >
@@ -254,17 +313,23 @@ export const DirectoryPage = () => {
             ...(isVerifier
               ? []
               : [
-                  <Button
-                    key="connectModal"
-                    type="primary"
-                    icon={<LinkOutlined />}
-                    onClick={() => {
-                      setSchemasModalVisible(false);
-                      if (selectedIssuer) handleConnect(selectedIssuer);
-                    }}
-                  >
-                    Connect
-                  </Button>,
+                  isIssuerConnected(selectedIssuer) ? (
+                    <Button key="connectModal" disabled icon={<CheckCircleOutlined />}>
+                      Connected
+                    </Button>
+                  ) : (
+                    <Button
+                      key="connectModal"
+                      type="primary"
+                      icon={<LinkOutlined />}
+                      onClick={() => {
+                        setSchemasModalVisible(false);
+                        if (selectedIssuer) handleConnect(selectedIssuer);
+                      }}
+                    >
+                      Connect
+                    </Button>
+                  ),
                 ]),
           ]}
         >
@@ -276,14 +341,20 @@ export const DirectoryPage = () => {
             <List
               dataSource={issuerSchemas}
               renderItem={(item) => {
-                const canAsk = !isVerifier && typeof item === "object" && (item.schema_id || item.schemaId);
+                const itemSchemaId = item.schema_id || item.schemaId;
+                const canAsk = !isVerifier && typeof item === "object" && itemSchemaId;
+                const alreadyHeld = canAsk && heldSchemaIds.has(itemSchemaId);
                 const issuable = canAsk && (item.cred_def_id || item.credDefId);
                 return (
                 <List.Item
                   actions={
                     canAsk
                       ? [
-                          issuable ? (
+                          alreadyHeld ? (
+                            <Button key="held" disabled icon={<CheckCircleOutlined />} size="small">
+                              Already in wallet
+                            </Button>
+                          ) : issuable ? (
                             <Button
                               key="ask"
                               type="primary"

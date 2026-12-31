@@ -35,6 +35,9 @@ const RequestDocumentModal = ({ open, schema, issuerName, onClose, onSent }) => 
       .then((res) => {
         if (cancelled) return;
         const data = res?.data || {};
+        if (!Array.isArray(data.form_fields) || data.form_fields.some((field) => !field?.name)) {
+          throw new Error("Incomplete document requirements");
+        }
         setIntake(data);
         const initial = {};
         (data.form_fields || []).forEach((f) => {
@@ -108,7 +111,7 @@ const RequestDocumentModal = ({ open, schema, issuerName, onClose, onSent }) => 
           type="primary"
           icon={<SendOutlined />}
           loading={sending}
-          disabled={loading || Boolean(loadError)}
+          disabled={loading || !intake || Boolean(loadError)}
           onClick={() => form.submit()}
         >
           Send request
@@ -134,18 +137,23 @@ const RequestDocumentModal = ({ open, schema, issuerName, onClose, onSent }) => 
             }
             description={
               fields.length
-                ? "Fill in your details. Fields you leave empty are filled in by the organization."
+                ? "Complete the required fields before sending your request."
                 : "No details are needed from you. The organization fills in the document."
             }
           />
           {submitError && (
             <Alert type={submitError.type} showIcon message={submitError.text} style={{ marginBottom: 16 }} />
           )}
-          <Form form={form} layout="vertical" onFinish={handleSubmit} requiredMark={false}>
+          <Form form={form} layout="vertical" onFinish={handleSubmit}>
             {fields.map((f) => (
               <Form.Item
                 key={f.name}
                 name={f.name}
+                rules={f.required === false ? [] : [{
+                  validator: (_, value) => String(value ?? "").trim()
+                    ? Promise.resolve()
+                    : Promise.reject(new Error(`Enter ${f.label || f.name}`)),
+                }]}
                 label={
                   <span>
                     {f.label || f.name}{" "}

@@ -1,63 +1,58 @@
-import { useEffect, useState } from "react";
-import { Modal, Form, Select, Button, Input, Space, message, Alert, Divider } from "antd";
-import { PlusOutlined, DeleteOutlined, SendOutlined } from "@ant-design/icons";
+import { useRef, useState } from "react";
+import { Modal, Form, Select, Button, Input, Space, message, Alert } from "antd";
+import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { issuerApi } from "../../../services/api/index.js";
 import "./BatchIssueModal.css";
 
-const { Option } = Select;
-
-export const BatchIssueModal = ({ open, visible, onClose, credDefs = [], connections = [], onSuccess }) => {
-  const isControlledOpen = Boolean(open ?? visible);
-  const [internalOpen, setInternalOpen] = useState(false);
+export const BatchIssueModal = ({ open, onClose, credDefs = [], connections = [], onSuccess }) => {
   const [form] = Form.useForm();
   const [submitting, setSubmitting] = useState(false);
-  const [selectedCredDef, setSelectedCredDef] = useState(null);
+  const [outcome, setOutcome] = useState(null);
+  const sending = useRef(false);
+  const selectedId = Form.useWatch("credDefId", form);
+  const definition = credDefs.find((d) => d.id === selectedId);
+  const options = connections
+    .filter((c) => [c.state, c.rfc23_state].some((state) => ["active", "completed"].includes(state?.toLowerCase())))
+    .map((c) => ({
+      value: c.connection_id || c.id,
+      label: `${c.their_label || c.alias || "Connection"} (${c.connection_id || c.id})`,
+    }))
+    .filter((c) => c.value);
 
-  useEffect(() => {
-    setInternalOpen(isControlledOpen);
-  }, [isControlledOpen]);
-
-  const handleClose = (e) => {
-    if (e) {
-      e?.stopPropagation?.();
-      e?.preventDefault?.();
+  const handleFinish = async ({ credDefId, recipients }) => {
+    if (sending.current || outcome) return;
+    if (!definition?.attributes?.length || definition.id !== credDefId || !recipients?.length || recipients.length > 100) {
+      message.error("Choose a template with fields and between 1 and 100 recipients.");
+      return;
     }
-    setInternalOpen(false);
-    if (typeof onClose === "function") {
-      onClose();
-    }
-  };
-
-  const handleCredDefChange = (credDefId) => {
-    const found = credDefs.find((cd) => (cd.id || cd.credDefId) === credDefId);
-    setSelectedCredDef(found);
-  };
-
-  const handleFinish = async (values) => {
-    if (!values.items || values.items.length === 0) {
-      message.error("Please add at least one credential recipient");
+    const ids = recipients.map((item) => item.connection_id);
+    if (new Set(ids).size !== ids.length || ids.some((id) => !options.some((option) => option.value === id))) {
+      message.error("Choose a different active connection for each recipient.");
       return;
     }
 
+    const payload = {
+      credDefId,
+      recipients: recipients.map(({ connection_id, attributes }) => ({
+        connection_id,
+        attributes: Object.fromEntries(definition.attributes.map((name) => [name, attributes[name].trim()])),
+      })),
+    };
+    sending.current = true;
     setSubmitting(true);
     try {
-      const payload = {
-        cred_def_id: values.credDefId,
-        items: values.items.map((item) => ({
-          connection_id: item.connectionId,
-          comment: item.comment || "Batch issued credential",
-          attributes: item.attributes || {},
-        })),
-      };
-
-      await issuerApi.issueCredentialBatch(payload);
-      message.success(`Successfully dispatched batch of ${values.items.length} credentials!`);
-      form.resetFields();
-      if (onSuccess) onSuccess();
-      if (onClose) onClose();
-    } catch (err) {
-      message.error(err?.message || "Failed to process batch credential issuance");
+      // Partial success returns 207. When every row fails, the same result list arrives in a 500.
+      const result = await issuerApi.issueCredentialBatch(payload).catch((error) => error);
+      const rows = result?.data?.results;
+      const known = Array.isArray(rows) && rows.length === ids.length &&
+        rows.every((row, i) => row.connection_id === ids[i] && ["success", "failed"].includes(row.status));
+      setOutcome(known ? rows.map((row) => ({
+        ...row,
+        label: options.find((option) => option.value === row.connection_id).label,
+      })) : []);
+      onSuccess?.();
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
   };
@@ -65,118 +60,72 @@ export const BatchIssueModal = ({ open, visible, onClose, credDefs = [], connect
   return (
     <Modal
       className="batch-issue-modal"
-      title="Batch Credential Issuance (Multi-Holder Dispatch)"
-      open={Boolean(internalOpen && isControlledOpen)}
-      onCancel={handleClose}
-      maskClosable={true}
-      keyboard={true}
+      title="Issue to many"
+      open={open}
+      onCancel={() => { if (!sending.current) onClose(); }}
+      afterClose={() => setOutcome(null)}
+      maskClosable={false}
+      closable={!submitting}
       destroyOnHidden
       footer={null}
     >
-      <Alert
-        message="Aries RFC 0453 Batch Dispatch"
-        description="Issue cryptographic credentials simultaneously to multiple verified holder connections using an active Credential Definition."
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-      />
-
-      <Form
-        form={form}
-        layout="vertical"
-        onFinish={handleFinish}
-        initialValues={{ items: [{ connectionId: "", comment: "" }] }}
-      >
-        <Form.Item
-          name="credDefId"
-          label="Select Credential Definition Blueprint"
-          rules={[{ required: true, message: "Credential definition is required" }]}
-        >
-          <Select
-            placeholder="Choose Credential Definition..."
-            onChange={handleCredDefChange}
-          >
-            {credDefs.map((cd) => (
-              <Option key={cd.id || cd.credDefId} value={cd.id || cd.credDefId}>
-                {cd.schemaName || cd.name || cd.id || cd.credDefId}
-              </Option>
-            ))}
-          </Select>
-        </Form.Item>
-
-        {selectedCredDef && (
-          <div style={{ marginTop: -8, marginBottom: 12, fontSize: 12, color: "var(--text-muted)" }}>
-            Selected: <code>{selectedCredDef.id || selectedCredDef.credDefId}</code>
-          </div>
-        )}
-
-        <Divider orientation="left">Recipients & Claims Payload</Divider>
-
-        <Form.List name="items">
-          {(fields, { add, remove }) => (
-            <>
-              {fields.map(({ key, name, ...restField }, index) => (
-                <div key={key} className="batch-row">
-                  <span className="batch-row-index">#{index + 1}</span>
-                  <Form.Item
-                    {...restField}
-                    name={[name, "connectionId"]}
-                    rules={[{ required: true, message: "Select holder connection" }]}
-                    style={{ flex: 1, marginBottom: 0 }}
-                  >
-                    <Select placeholder="Select Holder Connection">
-                      {connections.map((c) => (
-                        <Option key={c.connection_id || c.id} value={c.connection_id || c.id}>
-                          {c.their_label || c.alias || `Conn ${String(c.connection_id || c.id).slice(0, 8)}`}
-                        </Option>
-                      ))}
-                    </Select>
-                  </Form.Item>
-
-                  <Form.Item
-                    {...restField}
-                    name={[name, "comment"]}
-                    style={{ flex: 1, marginBottom: 0 }}
-                  >
-                    <Input placeholder="Note / Reference ID" />
-                  </Form.Item>
-
-                  {fields.length > 1 && (
-                    <Button
-                      type="text"
-                      danger
-                      icon={<DeleteOutlined />}
-                      onClick={() => remove(name)}
-                    />
-                  )}
-                </div>
-              ))}
-
-              <Button
-                type="dashed"
-                onClick={() => add()}
-                block
-                icon={<PlusOutlined />}
-                style={{ marginTop: 8, marginBottom: 20 }}
-              >
-                Add Another Holder Recipient
-              </Button>
-            </>
-          )}
-        </Form.List>
-
-        <Space style={{ display: "flex", justifyContent: "flex-end" }}>
-          <Button htmlType="button" onClick={handleClose}>Close</Button>
-          <Button
-            type="primary"
-            htmlType="submit"
-            icon={<SendOutlined />}
-            loading={submitting}
-          >
-            Dispatch Batch
-          </Button>
-        </Space>
-      </Form>
+      {outcome ? (
+        <>
+          {outcome.length === 0 ? (
+            <Alert type="warning" message="Batch outcome unconfirmed. Check issued documents before sending again." />
+          ) : outcome.map((row) => (
+            <Alert key={row.connection_id} type={row.status === "success" ? "success" : "error"}
+              message={row.label}
+              description={row.status === "success" ? "Document offered" : row.error || "Offer failed"} />
+          ))}
+          <Button onClick={onClose}>Done</Button>
+        </>
+      ) : (
+        <Form form={form} layout="vertical" onFinish={handleFinish} disabled={submitting}
+          initialValues={{ recipients: [{}] }} clearOnDestroy>
+          <Form.Item name="credDefId" label="Document template" rules={[{ required: true }]}>
+            <Select placeholder="Choose a template" onChange={() => form.setFieldValue("recipients", [{}])}
+              options={credDefs.map((d) => ({
+                value: d.id, label: `${d.schemaName} (${d.tag || "default"})`, disabled: !d.attributes?.length,
+              }))} />
+          </Form.Item>
+          {!options.length && <Alert type="warning" message="Connect with a person before issuing." />}
+          <Form.List name="recipients">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map(({ key, name }) => (
+                  <div key={key} className="batch-row">
+                    <Form.Item label={`Recipient ${name + 1}`} name={[name, "connection_id"]}
+                      rules={[{ required: true, message: "Choose a recipient" }]} style={{ flex: "1 1 80%" }}>
+                      <Select placeholder="Choose a recipient" options={options} />
+                    </Form.Item>
+                    {fields.length > 1 && (
+                      <Button aria-label={`Remove recipient ${name + 1}`} icon={<DeleteOutlined />} onClick={() => remove(name)} />
+                    )}
+                    {definition?.attributes?.map((attr) => (
+                      <Form.Item key={attr} label={attr} name={[name, "attributes", attr]}
+                        rules={[{ required: true, whitespace: true, message: `Enter ${attr}` }]} style={{ flex: "1 1 45%" }}>
+                        <Input />
+                      </Form.Item>
+                    ))}
+                  </div>
+                ))}
+                <Button type="dashed" onClick={() => add({})} icon={<PlusOutlined />}
+                  disabled={submitting || fields.length >= Math.min(options.length, 100)}>
+                  Add recipient
+                </Button>
+              </>
+            )}
+          </Form.List>
+          <Space style={{ display: "flex", justifyContent: "flex-end" }}>
+            <Button onClick={onClose}>Close</Button>
+            <Button type="primary" htmlType="submit" loading={submitting}
+              disabled={!options.length || !definition?.attributes?.length || submitting}>
+              Send offers
+            </Button>
+          </Space>
+        </Form>
+      )}
     </Modal>
   );
 };

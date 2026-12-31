@@ -22,7 +22,7 @@ const appReducer = combineReducers({
 // Actions that end the signed-in session. Each one resets every slice to its initial state, so
 // one account's credentials, connections or messages are never shown to the next account that
 // signs in in the same tab (sign-out navigates without reloading the page).
-const SESSION_END_ACTIONS = new Set(["auth/logout", "auth/logoutUser/fulfilled"]);
+const SESSION_END_ACTIONS = new Set(["auth/logout", "auth/logoutUser/pending", "auth/logoutUser/fulfilled"]);
 
 const rootReducer = (state, action) => {
   if (SESSION_END_ACTIONS.has(action.type)) {

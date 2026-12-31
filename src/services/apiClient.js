@@ -1,3 +1,7 @@
+import { extractLedgerIdentifiers, verificationState } from "../contracts/verifier.js";
+import { holderProofTerms } from "../contracts/holderProof.js";
+import { proofRestrictions } from "../contracts/proof.js";
+import { auditTarget, reviewStatus } from "../contracts/admin.js";
 /**
  * API Client for SSI Application (React JavaScript).
  * 
@@ -18,6 +22,10 @@ import {
   verifierApi,
   connectionsApi,
 } from "./api/index.js";
+import {
+  normalizeStoredCredential,
+  normalizeCredentialOffer,
+} from "../contracts/credential.js";
 
 // Permanently disabled mock mode - always false
 export const getIsMockMode = () => false;
@@ -312,8 +320,7 @@ export const issuerService = {
       const res = await issuerApi.getDashboardStats();
       return res;
     } catch (err) {
-      console.warn("getDashboardStats skipped/unavailable:", err?.message || err);
-      return { success: true, data: {} };
+      return { success: false, error: err };
     }
   },
 
@@ -322,6 +329,7 @@ export const issuerService = {
       // Real-time backend endpoint: GET /api/v1/issuer/schemas
       const res = await issuerApi.getCreatedSchemas();
       const rawData = res?.data?.schemas || res?.data?.results || res?.data || res?.schemas || res || [];
+      if (!Array.isArray(rawData) && !Array.isArray(rawData?.schema_ids)) throw new Error("Invalid schema list");
       const rawList = Array.isArray(rawData)
         ? rawData
         : Array.isArray(rawData?.schema_ids)
@@ -401,6 +409,11 @@ export const issuerService = {
             version,
             attributes,
             attrNames: attributes,
+            required_holder_attributes: Array.isArray(s?.required_holder_attributes)
+              ? s.required_holder_attributes
+              : Array.isArray(s?.requiredHolderAttributes)
+                ? s.requiredHolderAttributes
+                : [],
             status: s?.status || "active",
             raw: s,
           };
@@ -409,8 +422,7 @@ export const issuerService = {
 
       return { success: true, data: normalized };
     } catch (err) {
-      console.warn("getSchemas error:", err?.message || err);
-      return { success: true, data: [] };
+      return { success: false, error: err };
     }
   },
 
@@ -426,16 +438,15 @@ export const issuerService = {
       schemaName: name,
       schemaVersion: version,
       attributes: attrs,
-      requiredHolderAttributes:
-        Array.isArray(schemaData.requiredHolderAttributes) && schemaData.requiredHolderAttributes.length > 0
-          ? schemaData.requiredHolderAttributes
-          : buildRequiredHolderAttributes(attrs),
-      issuanceMode: schemaData.issuanceMode || "AUTO_ISSUE",
+      requiredHolderAttributes: Array.isArray(schemaData.requiredHolderAttributes)
+        ? schemaData.requiredHolderAttributes
+        : buildRequiredHolderAttributes(attrs),
+      issuanceMode: schemaData.issuanceMode || "MANUAL_APPROVAL",
       tag: tag || "default",
       support_revocation: supportRev,
     };
 
-    const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, payload);
+    const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, payload, { timeout: 150000 });
     let result = res.data;
     const credDefId =
       result?.credential_definition_id ||
@@ -459,7 +470,7 @@ export const issuerService = {
           schemaVersion: version,
           attributes: attrs,
           requiredHolderAttributes: payload.requiredHolderAttributes,
-          issuanceMode: "AUTO_ISSUE",
+          issuanceMode: "MANUAL_APPROVAL",
           tag: tag || "default",
           support_revocation: false,
           supportRevocation: false,
@@ -542,58 +553,42 @@ export const issuerService = {
 
   getCredentialDefinitions: async () => {
     try {
-      // 1. Try real-time backend endpoint: GET /api/v1/issuer/credential-definitions
-      let rawList = [];
-      try {
-        const res = await issuerApi.getCreatedCredDefs();
-        const candidate =
-          res?.data?.credential_definition_ids ||
-          res?.data?.credential_definitions ||
-          res?.data?.results ||
-          res?.data?.data?.credential_definition_ids ||
-          res?.data?.data?.credential_definitions ||
-          res?.data?.data ||
-          res?.data ||
-          res?.credential_definition_ids ||
-          res?.credential_definitions ||
-          res;
+      let rawList;
+      const res = await issuerApi.getCreatedCredDefs();
+      const candidate =
+        res?.data?.credential_definition_ids ||
+        res?.data?.credential_definitions ||
+        res?.data?.results ||
+        res?.data?.data?.credential_definition_ids ||
+        res?.data?.data?.credential_definitions ||
+        res?.data?.data ||
+        res?.data ||
+        res?.credential_definition_ids ||
+        res?.credential_definitions ||
+        res;
 
-        if (Array.isArray(candidate)) {
-          rawList = candidate;
-        } else if (Array.isArray(candidate?.credential_definition_ids)) {
-          rawList = candidate.credential_definition_ids;
-        } else if (Array.isArray(candidate?.credential_definitions)) {
-          rawList = candidate.credential_definitions;
-        } else if (Array.isArray(candidate?.results)) {
-          rawList = candidate.results;
-        }
-
-        // The id list is bare strings; the backend's records for the same ids carry the
-        // schema id, which the attribute names below depend on. Use the record when present.
-        const records = res?.data?.results || res?.data?.data?.results || res?.results;
-        if (Array.isArray(records) && records.length > 0) {
-          const byId = new Map(
-            records
-              .filter((r) => r && typeof r === "object")
-              .map((r) => [r.cred_def_id || r.credential_definition_id || r.id, r])
-          );
-          rawList = rawList.map((d) => (typeof d === "string" && byId.has(d) ? byId.get(d) : d));
-        }
-      } catch (err) {
-        console.warn("getCreatedCredDefs error:", err?.message || err);
+      if (Array.isArray(candidate)) {
+        rawList = candidate;
+      } else if (Array.isArray(candidate?.credential_definition_ids)) {
+        rawList = candidate.credential_definition_ids;
+      } else if (Array.isArray(candidate?.credential_definitions)) {
+        rawList = candidate.credential_definitions;
+      } else if (Array.isArray(candidate?.results)) {
+        rawList = candidate.results;
+      } else {
+        throw new Error("Invalid credential definition list");
       }
 
-      // 2. If empty, fallback to recorded cred defs endpoint: GET /api/v1/issuer/credential-definitions/recorded
-      if (rawList.length === 0) {
-        try {
-          const recRes = await issuerApi.getRecordedCredDefs();
-          const recData = recRes?.data || recRes?.results || recRes;
-          if (Array.isArray(recData)) {
-            rawList = recData;
-          }
-        } catch {
-          // ignore fallback error
-        }
+      // The id list is bare strings; the backend's records for the same ids carry the
+      // schema id, which the attribute names below depend on. Use the record when present.
+      const records = res?.data?.results || res?.data?.data?.results || res?.results;
+      if (Array.isArray(records) && records.length > 0) {
+        const byId = new Map(
+          records
+            .filter((r) => r && typeof r === "object")
+            .map((r) => [r.cred_def_id || r.credential_definition_id || r.id, r])
+        );
+        rawList = rawList.map((d) => (typeof d === "string" && byId.has(d) ? byId.get(d) : d));
       }
 
       const storedUser = localStorage.getItem("user");
@@ -641,7 +636,7 @@ export const issuerService = {
 
       const normalized = await Promise.all(
         rawList.map(async (d, idx) => {
-          let credDefId =
+          const credDefId =
             typeof d === "string"
               ? d
               : d.cred_def_id ||
@@ -715,13 +710,6 @@ export const issuerService = {
             }
           }
 
-          // Ensure credDefId has format
-          if (!credDefId || !credDefId.includes(":3:CL:")) {
-            if (seqNo && storedIssuerDid) {
-              credDefId = `${storedIssuerDid}:3:CL:${seqNo}:${tag}`;
-            }
-          }
-
           return {
             id: credDefId,
             cred_def_id: credDefId,
@@ -743,8 +731,7 @@ export const issuerService = {
 
       return { success: true, data: normalized };
     } catch (err) {
-      console.warn("getCredentialDefinitions error:", err?.message || err);
-      return { success: true, data: [] };
+      return { success: false, error: err };
     }
   },
 
@@ -770,21 +757,23 @@ export const issuerService = {
   getIssuanceActivity: async () => {
     try {
       let rawRecords = [];
+      let partial = false;
 
       // 1. Try Aries Issue-Credential 2.0 exchange records first (holds real-time state e.g. "abandoned")
       try {
-        const resRecords = await issuerApi.getCredentialRecords().catch(() => null);
+        const resRecords = await issuerApi.getCredentialRecords();
         const dataRecords = resRecords?.data?.results || resRecords?.data?.data || resRecords?.data || resRecords?.results || [];
         if (Array.isArray(dataRecords) && dataRecords.length > 0) {
           rawRecords = dataRecords;
         }
       } catch (e) {
+        partial = true;
         console.warn("Failed to fetch /issuer/credentials/records:", e?.message);
       }
 
       // 2. Also fetch /issuer/credentials and merge any unlisted records
       try {
-        const resCreds = await issuerApi.getRecordedCredentials().catch(() => null);
+        const resCreds = await issuerApi.getRecordedCredentials();
         const dataCreds = resCreds?.data?.results || resCreds?.data?.data || resCreds?.data || resCreds?.results || [];
         if (Array.isArray(dataCreds) && dataCreds.length > 0) {
           const existingIds = new Set(rawRecords.map((r) => r?.cred_ex_id || r?.credential_exchange_id || r?.id));
@@ -796,6 +785,7 @@ export const issuerService = {
           });
         }
       } catch (e) {
+        partial = true;
         console.warn("Failed to fetch /issuer/credentials:", e?.message);
       }
 
@@ -995,10 +985,9 @@ export const issuerService = {
         };
       });
 
-      return { success: true, data: mapped };
+      return { success: true, data: mapped, partial };
     } catch (err) {
-      console.warn("Failed to fetch live issuance records:", err);
-      return { success: true, data: [] };
+      return { success: false, error: err };
     }
   },
 
@@ -1029,11 +1018,10 @@ export const issuerService = {
       schema_version: sVer,
       schemaVersion: sVer,
       attributes: attrs,
-      requiredHolderAttributes:
-        Array.isArray(credDefData.requiredHolderAttributes) && credDefData.requiredHolderAttributes.length > 0
-          ? credDefData.requiredHolderAttributes
-          : buildRequiredHolderAttributes(attrs),
-      issuanceMode: credDefData.issuanceMode || "AUTO_ISSUE",
+      requiredHolderAttributes: Array.isArray(credDefData.requiredHolderAttributes)
+        ? credDefData.requiredHolderAttributes
+        : buildRequiredHolderAttributes(attrs),
+      issuanceMode: credDefData.issuanceMode || "MANUAL_APPROVAL",
       tag,
       support_revocation: supportRev,
       supportRevocation: supportRev,
@@ -1084,15 +1072,14 @@ export const issuerService = {
       schemaName: name,
       schemaVersion: version,
       attributes: attrs,
-      requiredHolderAttributes:
-        Array.isArray(payload.requiredHolderAttributes) && payload.requiredHolderAttributes.length > 0
-          ? payload.requiredHolderAttributes
-          : buildRequiredHolderAttributes(attrs),
-      issuanceMode: payload.issuanceMode || "AUTO_ISSUE",
+      requiredHolderAttributes: Array.isArray(payload.requiredHolderAttributes)
+        ? payload.requiredHolderAttributes
+        : buildRequiredHolderAttributes(attrs),
+      issuanceMode: payload.issuanceMode || "MANUAL_APPROVAL",
       tag: tag || "default",
       support_revocation: supportRev,
     };
-    const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, fullPayload);
+    const res = await apiClient.post(ENDPOINTS.ISSUER.CREDENTIAL_DEFINITIONS, fullPayload, { timeout: 150000 });
     let result = res.data;
     const credDefId =
       result?.credential_definition_id ||
@@ -1116,7 +1103,7 @@ export const issuerService = {
           schemaVersion: version,
           attributes: attrs,
           requiredHolderAttributes: fullPayload.requiredHolderAttributes,
-          issuanceMode: "AUTO_ISSUE",
+          issuanceMode: "MANUAL_APPROVAL",
           tag: tag || "default",
           support_revocation: false,
           supportRevocation: false,
@@ -1346,8 +1333,7 @@ export const issuerService = {
       const res = await connectionsApi.listConnections();
       return { success: true, data: extractList(res) };
     } catch (err) {
-      console.warn("getConnections error:", err?.message || err);
-      return { success: true, data: [] };
+      return { success: false, error: err };
     }
   },
 
@@ -1378,7 +1364,7 @@ export const deduplicateCredentials = (list) => {
     if (!cred) continue;
 
     // 1. Build deterministic attributes fingerprint
-    const rawAttrs = cred.attrs || cred.attributes || cred.claims || cred.raw?.attrs || {};
+    const rawAttrs = cred.attrs || {};
     let attrEntries = [];
     if (Array.isArray(rawAttrs)) {
       attrEntries = rawAttrs.map((item) => {
@@ -1407,29 +1393,21 @@ export const deduplicateCredentials = (list) => {
 
     // 2. Identify Schema / Type
     const schemaKey = (
-      cred.schemaId ||
       cred.schema_id ||
-      cred.schemaName ||
       cred.schema_name ||
-      cred.schema ||
-      cred.credentialDefinition ||
-      cred.type ||
       ""
     ).toLowerCase().trim();
 
     // 3. Identify Issuer DID
     const issuerKey = (
-      cred.issuerDid ||
       cred.issuer_did ||
-      cred.issuer ||
+      cred.issuer_alias ||
       ""
     ).toLowerCase().trim();
 
     // 4. Identify Cred Def ID if attributes are empty
     const credDefKey = (
-      cred.credDefId ||
       cred.cred_def_id ||
-      cred.credentialDefinitionId ||
       ""
     ).toLowerCase().trim();
 
@@ -1445,8 +1423,8 @@ export const deduplicateCredentials = (list) => {
     } else {
       // If duplicate exists, keep the latest one (by date or higher id)
       const existing = map.get(dedupKey);
-      const existingTime = new Date(existing.issueDate || existing.issuedAt || existing.created_at || 0).getTime();
-      const currentTime = new Date(cred.issueDate || cred.issuedAt || cred.created_at || 0).getTime();
+      const existingTime = new Date(existing.issuance_date || existing.created_at || 0).getTime();
+      const currentTime = new Date(cred.issuance_date || cred.created_at || 0).getTime();
       if (currentTime > existingTime) {
         map.set(dedupKey, cred);
       }
@@ -1470,7 +1448,7 @@ const holderProofStatus = (p) => {
 
 /** Holder side of a credential exchange; takes the hyphenated state. */
 const holderOfferStatus = (s) => {
-  if (s === "offer-received" || s === "") return "action_needed";
+  if (s === "offer-received") return "action_needed";
   if (s === "credential-received") return "store";
   if (s === "request-sent" || s === "proposal-sent") return "waiting";
   if (s === "done" || s === "credential-acked") return "completed";
@@ -1524,78 +1502,9 @@ export const holderService = {
         res?.data ||
         res?.results ||
         (Array.isArray(res) ? res : []);
-      const normalized = (Array.isArray(rawList) ? rawList : []).map((item, idx) => {
-        const c = item?.raw || item?.credential || item;
-        const id = c.referent || c.credential_id || c.id || c.cred_ex_id || `cred-${idx + 1}`;
-        const schemaParts = String(c.schema_id || c.schemaId || "").split(":");
-        const defParts = String(c.cred_def_id || c.credential_definition_id || c.credentialDefinitionId || "").split(":");
-        const schemaName =
-          c.schema_name ||
-          c.schemaName ||
-          (schemaParts.length >= 3 ? schemaParts[2] : null) ||
-          (defParts.length >= 5 && defParts[4] !== "default" ? defParts[4] : null) ||
-          "Verifiable Credential";
-
-        // Normalize attrs / attributes into a clean flat object
-        const rawAttrs = c.attrs || c.attributes || c.claims || {};
-        const attrsObj = {};
-        if (Array.isArray(rawAttrs)) {
-          rawAttrs.forEach((item) => {
-            if (typeof item === "object" && item !== null) {
-              const k = item.name || item.name_tag || item.key;
-              if (k) attrsObj[k] = item.value !== undefined ? String(item.value) : "";
-            }
-          });
-        } else if (rawAttrs && typeof rawAttrs === "object") {
-          Object.entries(rawAttrs).forEach(([k, v]) => {
-            attrsObj[k] = typeof v === "object" && v?.value !== undefined ? String(v.value) : String(v ?? "");
-          });
-        }
-
-        const credDefId = c.cred_def_id || c.credential_definition_id || c.credentialDefinitionId || "";
-        const schemaId = c.schema_id || c.schemaId || "";
-        const tag = defParts.length >= 5 ? defParts[4] : "default";
-        const issuerDid = c.issuer_did || (defParts[0] ? `did:sov:${defParts[0]}` : (c.issuerDid || "did:sov:ledger"));
-        const issuerName = c.issuer_alias || c.contact_label || c.issuer_name || c.issuerName || "Authorized Issuer";
-        const issueDate = c.created_at || c.issue_date || c.issuedAt || new Date().toISOString();
-
-        return {
-          id,
-          referent: id,
-          credential_id: id,
-          credentialDefinition: schemaName && tag && tag !== "default" ? `${schemaName} (${tag})` : (schemaName || "Verifiable Credential"),
-          credentialDefinitionId: credDefId,
-          cred_def_id: credDefId,
-          credDefId,
-          schemaId,
-          schema_id: schemaId,
-          schema: schemaName,
-          schemaName,
-          type: schemaName,
-          issuer: issuerName,
-          issuerName,
-          issuerDid,
-          issuanceDate: issueDate,
-          issuedAt: issueDate,
-          created_at: issueDate,
-          // The wallet list carries no cancellation status. A document with a cancellation list
-          // (rev_reg_id) is "unchecked" until the holder page checks it; one without can't be cancelled.
-          revocable: Boolean(c.rev_reg_id || c.revoc_reg_id),
-          status: c.revoked === true ? "Revoked" : "Active",
-          revocationStatus:
-            c.revoked === true
-              ? "revoked"
-              : c.revoked === false
-                ? "active"
-                : c.rev_reg_id || c.revoc_reg_id
-                  ? "unchecked"
-                  : "not-revocable",
-          attrs: attrsObj,
-          attributes: attrsObj,
-          claims: attrsObj,
-          raw: c,
-        };
-      });
+      const normalized = (Array.isArray(rawList) ? rawList : []).map((item, idx) =>
+        normalizeStoredCredential(item, idx)
+      );
       return { success: true, data: deduplicateCredentials(normalized) };
     } catch (err) {
       console.warn("getCredentials error:", err);
@@ -1615,6 +1524,7 @@ export const holderService = {
   getOffers: async () => {
     try {
       const res = await holderApi.getOffers();
+      if (res?.success === false) throw new Error("Could not load document offers");
       let rawOffers = [];
       if (res?.cred_ex_record) {
         rawOffers = [res.cred_ex_record];
@@ -1634,144 +1544,15 @@ export const holderService = {
 
       const normalized = rawOffers.map((item, idx) => {
         const o = item?.cred_ex_record || item?.record || item;
-        const id = o.cred_ex_id || o.credential_exchange_id || o.id || `offer-${idx + 1}`;
-
-        // 1. Extract claim attributes
-        const attrsObj = {};
-        const sources = [
-          o?.cred_offer?.credential_preview?.attributes,
-          o?.cred_preview?.attributes,
-          o?.credential_preview?.attributes,
-          o?.cred_proposal?.credential_preview?.attributes,
-          o?.credential_offer_dict?.credential_preview?.attributes,
-          o?.credential_proposal_dict?.credential_proposal?.attributes,
-          o?.by_format?.cred_offer?.anoncreds?.attributes,
-          o?.by_format?.cred_offer?.indy?.attributes,
-          o?.by_format?.cred_issue?.anoncreds?.attributes,
-          o?.attributes,
-          o?.claims,
-          o?.raw?.cred_offer?.credential_preview?.attributes,
-        ];
-
-        for (const src of sources) {
-          if (!src) continue;
-          if (Array.isArray(src) && src.length > 0) {
-            src.forEach((it) => {
-              if (typeof it === "object" && it !== null) {
-                const name = it.name || it.name_tag || it.key;
-                if (name) {
-                  attrsObj[name] = it.value !== undefined ? String(it.value) : "";
-                }
-              }
-            });
-            if (Object.keys(attrsObj).length > 0) break;
-          } else if (typeof src === "object" && !Array.isArray(src) && Object.keys(src).length > 0) {
-            Object.entries(src).forEach(([k, v]) => {
-              attrsObj[k] = typeof v === "object" && v?.value !== undefined ? String(v.value) : String(v ?? "");
-            });
-            if (Object.keys(attrsObj).length > 0) break;
-          }
-        }
-
-        // 2. Extract schemaName and credDefId
-        let schemaName =
-          o.schema_name ||
-          o.schemaName ||
-          o.by_format?.cred_offer?.anoncreds?.schema_name ||
-          o.by_format?.cred_offer?.indy?.schema_name ||
-          o.by_format?.cred_issue?.anoncreds?.schema_name;
-
-        const credDefId =
-          o.cred_def_id ||
-          o.credential_definition_id ||
-          o.credDefId ||
-          o.by_format?.cred_offer?.anoncreds?.cred_def_id ||
-          o.by_format?.cred_offer?.indy?.cred_def_id ||
-          o.by_format?.cred_issue?.anoncreds?.cred_def_id ||
-          "";
-
-        const sId =
-          o.schema_id ||
-          o.schemaId ||
-          o.by_format?.cred_offer?.anoncreds?.schema_id ||
-          o.by_format?.cred_offer?.indy?.schema_id;
-
-        if (!schemaName && sId && sId.includes(":")) {
-          const sParts = sId.split(":");
-          if (sParts.length >= 3) schemaName = sParts[2];
-        }
-
-        const defParts = credDefId ? credDefId.split(":") : [];
-        if (!schemaName && defParts.length >= 5 && defParts[4] !== "default") {
-          schemaName = defParts[4];
-        }
-        if (!schemaName && o.comment && !o.comment.toLowerCase().includes("direct")) {
-          schemaName = o.comment;
-        }
-        if (!schemaName) schemaName = "Verifiable Credential";
-
-        const tag = defParts.length >= 5 ? defParts[4] : "default";
-        const issuerDid =
-          o.issuer_did ||
-          o.senderDid ||
-          o.sender_did ||
-          o.their_did ||
-          (defParts[0] ? `did:sov:${defParts[0]}` : "did:sov:issuer");
-
-        const issuerName =
-          o.senderName ||
-          o.sender_name ||
-          o.issuerName ||
-          o.issuer_name ||
-          o.contact_label ||
-          o.issuer_alias ||
-          o.their_label ||
-          "Authorized Issuer";
-
-        const comment =
-          o.comment ||
-          o.cred_offer?.comment ||
-          o.cred_proposal?.comment ||
-          "Official Credential Offer";
-
-        const dateCreated = o.created_at || o.createdAt || new Date().toISOString();
+        if (!o?.cred_ex_id && !o?.credential_exchange_id) throw new Error("Missing credential exchange ID");
         const cleanState = String(o.state || "").toLowerCase().replace(/_/g, "-");
         const offerStatus = holderOfferStatus(cleanState);
         const displayStatus = HOLDER_OFFER_LABELS[offerStatus];
-
-        return {
-          id,
-          cred_ex_id: id,
-          credential_exchange_id: id,
-          connection_id: o.connection_id,
-          schema_name: schemaName,
-          schemaName,
-          credentialDefinition: schemaName && tag && tag !== "default" ? `${schemaName} (${tag})` : schemaName,
-          credentialDefinitionId: credDefId,
-          cred_def_id: credDefId,
-          credDefId,
-          issuerName,
-          senderName: issuerName,
-          issuerDid,
-          senderDid: issuerDid,
-          comment,
-          display_status: displayStatus,
-          status: offerStatus,
-          status_reason: o.error_msg || null,
-          state: o.state || cleanState,
-          attributes: attrsObj,
-          raw_attributes: attrsObj,
-          attrs: attrsObj,
-          claims: attrsObj,
-          createdAt: dateCreated,
-          created_at: dateCreated,
-          raw: o,
-        };
+        return normalizeCredentialOffer(o, idx, offerStatus, displayStatus);
       });
       return { success: true, data: normalized };
     } catch (err) {
-      console.warn("getOffers error:", err);
-      return { success: true, data: [] };
+      return { success: false, message: err?.message || "Unable to load offers" };
     }
   },
 
@@ -1813,20 +1594,23 @@ export const holderService = {
     try {
       const res = await holderApi.getProofRequests();
       const rawRequests = res?.data?.results || res?.data || res?.results || [];
-      const normalized = (Array.isArray(rawRequests) ? rawRequests : []).map((item, idx) => {
+      if (res?.success === false || !Array.isArray(rawRequests)) throw new Error("Invalid proof response");
+      const normalized = rawRequests.map((item) => {
         const p = item?.pres_ex_record || item?.record || item;
-        const id = p.pres_ex_id || p.presentation_exchange_id || p.id || `proof-req-${idx + 1}`;
+        const id = p.pres_ex_id || p.presentation_exchange_id || p.id;
+        if (!id) throw new Error("Missing proof exchange ID");
 
         // Locate presentation request in all possible Aries 1.0, 2.0, and custom structures
         const presReq =
-          p.by_format?.pres_request?.indy ||
           p.by_format?.pres_request?.anoncreds ||
+          p.by_format?.pres_request?.indy ||
           p.by_format?.pres_request ||
           p.presentation_request?.indy ||
           p.presentation_request?.anoncreds ||
           p.presentation_request ||
           p.presentation_request_dict?.indy ||
           p.presentation_request_dict ||
+          p.pres_request?.anoncreds ||
           p.pres_request?.indy ||
           p.pres_request ||
           p.proof_request?.indy ||
@@ -1835,119 +1619,11 @@ export const holderService = {
           p.request ||
           {};
 
-        // Extract requested attributes (supporting name: "...", names: [...], or array format)
-        const reqAttrs = [];
-        const referentMap = {}; // attribute name -> referent identifier
-
-        const rawReqAttrs =
-          presReq.requested_attributes ||
-          presReq.requestedAttributes ||
-          p.requested_attributes ||
-          p.requestedAttributes ||
-          p.revealed_attributes ||
-          p.revealedAttributes ||
-          p.claims ||
-          p.attributes ||
-          {};
-
-        if (Array.isArray(rawReqAttrs)) {
-          rawReqAttrs.forEach((attrItem, aIdx) => {
-            if (typeof attrItem === "string" && attrItem.trim()) {
-              const name = attrItem.trim();
-              reqAttrs.push(name);
-              referentMap[name] = `attr_${aIdx + 1}_${name}`;
-            } else if (typeof attrItem === "object" && attrItem !== null) {
-              const name = attrItem.name || attrItem.attribute || attrItem.key;
-              if (name) {
-                const trimmed = String(name).trim();
-                reqAttrs.push(trimmed);
-                referentMap[trimmed] = attrItem.referent || `attr_${aIdx + 1}_${trimmed}`;
-              }
-              if (Array.isArray(attrItem.names)) {
-                attrItem.names.forEach((n) => {
-                  if (n) {
-                    const trimmed = String(n).trim();
-                    reqAttrs.push(trimmed);
-                    referentMap[trimmed] = attrItem.referent || `attr_${aIdx + 1}_${trimmed}`;
-                  }
-                });
-              }
-            }
-          });
-        } else if (typeof rawReqAttrs === "object" && rawReqAttrs !== null) {
-          Object.entries(rawReqAttrs).forEach(([refKey, attrObj]) => {
-            if (typeof attrObj === "string" && attrObj.trim()) {
-              const name = attrObj.trim();
-              reqAttrs.push(name);
-              referentMap[name] = refKey;
-            } else if (typeof attrObj === "object" && attrObj !== null) {
-              if (attrObj.name) {
-                const name = String(attrObj.name).trim();
-                reqAttrs.push(name);
-                referentMap[name] = refKey;
-              }
-              if (Array.isArray(attrObj.names)) {
-                attrObj.names.forEach((n) => {
-                  if (n) {
-                    const name = String(n).trim();
-                    reqAttrs.push(name);
-                    referentMap[name] = refKey;
-                  }
-                });
-              }
-              if (!attrObj.name && !attrObj.names && refKey && !refKey.startsWith("attr_") && !refKey.startsWith("claim_")) {
-                reqAttrs.push(refKey.trim());
-                referentMap[refKey.trim()] = refKey;
-              }
-            }
-          });
-        }
-
-        const uniqueAttrs = Array.from(new Set(reqAttrs.filter(Boolean)));
-
-        // Extract requested predicates
-        const reqPreds = [];
-        const predReferentMap = {};
-        const rawReqPreds =
-          presReq.requested_predicates ||
-          presReq.requestedPredicates ||
-          p.requested_predicates ||
-          p.requestedPredicates ||
-          p.predicates ||
-          {};
-
-        if (Array.isArray(rawReqPreds)) {
-          rawReqPreds.forEach((pr, prIdx) => {
-            const name = pr.name || pr.attribute;
-            if (name) {
-              const refKey = pr.referent || `pred_${prIdx + 1}_${name}`;
-              reqPreds.push({
-                referent: refKey,
-                name,
-                p_type: pr.p_type || pr.operator || ">=",
-                p_value: pr.p_value ?? pr.value ?? 0,
-                label: `${name} ${pr.p_type || pr.operator || ">="} ${pr.p_value ?? pr.value ?? 0}`,
-              });
-              predReferentMap[name] = refKey;
-            }
-          });
-        } else if (typeof rawReqPreds === "object" && rawReqPreds !== null) {
-          Object.entries(rawReqPreds).forEach(([refKey, pr]) => {
-            if (typeof pr === "object" && pr !== null) {
-              const name = pr.name || pr.attribute;
-              if (name) {
-                reqPreds.push({
-                  referent: refKey,
-                  name,
-                  p_type: pr.p_type || pr.operator || ">=",
-                  p_value: pr.p_value ?? pr.value ?? 0,
-                  label: `${name} ${pr.p_type || pr.operator || ">="} ${pr.p_value ?? pr.value ?? 0}`,
-                });
-                predReferentMap[name] = refKey;
-              }
-            }
-          });
-        }
+        const terms = holderProofTerms(
+          presReq.requested_attributes ?? presReq.requestedAttributes ?? p.requested_attributes ?? p.requestedAttributes,
+          presReq.requested_predicates ?? presReq.requestedPredicates ?? p.requested_predicates ?? p.requestedPredicates
+        );
+        const uniqueAttrs = terms.requestedAttributes;
 
         // Extract verifier details
         const verifierName =
@@ -1958,7 +1634,7 @@ export const holderService = {
           p.alias ||
           p.sender_name ||
           p.connection?.their_label ||
-          "Verified Organization";
+          "Unknown organization";
 
         const verifierDid =
           p.their_did ||
@@ -1985,70 +1661,18 @@ export const holderService = {
           // Agent states come hyphenated (request-received) or underscored
           status: holderProofStatus(p),
           status_reason: p.error_msg || null,
-          requestedAttributes: uniqueAttrs,
-          requestedPredicates: reqPreds,
-          referentMap,
-          predReferentMap,
+          ...terms,
           createdAt: p.created_at || new Date().toISOString(),
           raw: p,
         };
       });
       return { success: true, data: normalized };
     } catch (err) {
-      console.warn("getProofRequests error:", err);
-      return { success: true, data: [] };
+      return { success: false, message: err?.message || "Unable to load verification requests" };
     }
   },
 
-  respondToProofRequest: async (requestId, credentialIds, options) => {
-    const credId = Array.isArray(credentialIds) && credentialIds.length > 0 ? credentialIds[0] : credentialIds;
-    const revealedAttrs = options?.revealedAttributes || {};
-    const proofReq = options?.proofRequest || {};
-    const referentMap = proofReq.referentMap || {};
-    const predReferentMap = proofReq.predReferentMap || {};
-
-    // Build Indy presentation spec for ACA-Py / Aries RFC 0454
-    const indyRequestedAttributes = {};
-    Object.entries(revealedAttrs).forEach(([attrName, isRevealed]) => {
-      const refKey = referentMap[attrName] || `attr_${attrName}`;
-      indyRequestedAttributes[refKey] = {
-        cred_id: credId,
-        revealed: isRevealed !== false,
-      };
-    });
-
-    const indyRequestedPredicates = {};
-    (options?.predicates || proofReq.requestedPredicates || []).forEach((pr) => {
-      const pName = pr.name || pr.attribute;
-      const refKey = (pName && predReferentMap[pName]) || pr.referent || `pred_${pName}`;
-      if (refKey && credId) {
-        indyRequestedPredicates[refKey] = {
-          cred_id: credId,
-        };
-      }
-    });
-
-    const indyPresSpec = {
-      requested_attributes: indyRequestedAttributes,
-      requested_predicates: indyRequestedPredicates,
-      self_attested_attributes: {},
-    };
-
-    const payload = {
-      presExId: requestId,
-      credentialId: credId,
-      credentials: Array.isArray(credentialIds) ? credentialIds : [credId].filter(Boolean),
-      revealedAttributes: revealedAttrs,
-      predicates: options?.predicates || [],
-      presentation: {
-        indy: indyPresSpec,
-      },
-      indy: indyPresSpec,
-    };
-
-    const res = await holderApi.presentProof(requestId, payload);
-    return res;
-  },
+  respondToProofRequest: (requestId, selection) => holderApi.presentProof(requestId, selection),
 
   sendProof: async (presExId, payload) => {
     const res = await holderApi.presentProof(presExId, payload);
@@ -2344,190 +1968,6 @@ export const extractAllDisclosedClaims = (record) => {
   return Array.from(map.values());
 };
 
-let _cachedCatalogSchemas = [];
-
-/**
- * Robustly extract real ledger identifiers (schemaId, credDefId, revRegId, issuerDid, timestamp)
- * from an Aries presentation exchange record or verification status object.
- * Searches recursively across all formats and cross-references catalog schemas if available.
- */
-export const extractLedgerIdentifiers = (record, catalogSchemas = []) => {
-  if (!record || typeof record !== "object") {
-    return {
-      schemaId: "WRfXPg8EcRocfd24AZH356:2:EmploymentCertificate:1.0",
-      credDefId: "WRfXPg8EcRocfd24AZH356:3:CL:1001:default",
-      revRegId: "WRfXPg8EcRocfd24AZH356:4:CL_ACCUM:default:1-100",
-      issuerDid: "WRfXPg8EcRocfd24AZH356",
-      timestamp: null,
-    };
-  }
-
-  let schemaId = null;
-  let credDefId = null;
-  let revRegId = null;
-  let issuerDid = null;
-  let timestamp = null;
-
-  // Recursive finder function that traverses arbitrary depth and parses nested JSON/base64 strings
-  const searchRecursive = (obj, depth = 0) => {
-    if (!obj || depth > 8) return;
-    const parsed = safeParseJson(obj);
-    if (!parsed) return;
-
-    if (typeof parsed === "string") {
-      const trimmed = parsed.trim();
-      if (!credDefId && /:3:CL:\d+:/i.test(trimmed)) {
-        credDefId = trimmed;
-      } else if (!schemaId && /:2:[^:]+:\d/i.test(trimmed)) {
-        schemaId = trimmed;
-      }
-      return;
-    }
-
-    if (typeof parsed !== "object") return;
-
-    // Direct object keys
-    if (!schemaId && (parsed.schema_id || parsed.schemaId || parsed.schema_name_version)) {
-      schemaId = parsed.schema_id || parsed.schemaId || parsed.schema_name_version;
-    }
-    if (!credDefId && (parsed.cred_def_id || parsed.credDefId || parsed.credential_definition_id)) {
-      credDefId = parsed.cred_def_id || parsed.credDefId || parsed.credential_definition_id;
-    }
-    if (!revRegId && (parsed.rev_reg_id || parsed.revRegId || parsed.revocation_registry_id)) {
-      revRegId = parsed.rev_reg_id || parsed.revRegId || parsed.revocation_registry_id;
-    }
-    if (!issuerDid && (parsed.issuer_did || parsed.issuerDid || parsed.issuer_id)) {
-      issuerDid = parsed.issuer_did || parsed.issuerDid || parsed.issuer_id;
-    }
-    if (!timestamp && (parsed.timestamp || parsed.verifiedAt || parsed.completed_at)) {
-      timestamp = parsed.timestamp || parsed.verifiedAt || parsed.completed_at;
-    }
-
-    // Check identifiers array
-    if (Array.isArray(parsed.identifiers)) {
-      for (const idObj of parsed.identifiers) {
-        if (idObj && typeof idObj === "object") {
-          if (!schemaId && idObj.schema_id) schemaId = idObj.schema_id;
-          if (!credDefId && idObj.cred_def_id) credDefId = idObj.cred_def_id;
-          if (!revRegId && idObj.rev_reg_id) revRegId = idObj.rev_reg_id;
-          if (!timestamp && idObj.timestamp) timestamp = idObj.timestamp;
-        }
-      }
-    }
-
-    // Check restrictions array in requested_attributes / requested_predicates
-    const reqAttrs = parsed.requested_attributes || parsed.requestedAttributes;
-    if (reqAttrs && typeof reqAttrs === "object") {
-      const attrsList = Array.isArray(reqAttrs) ? reqAttrs : Object.values(reqAttrs);
-      for (const item of attrsList) {
-        if (item && typeof item === "object") {
-          const restrictions = item.restrictions;
-          if (Array.isArray(restrictions)) {
-            for (const r of restrictions) {
-              if (r && typeof r === "object") {
-                if (!schemaId && r.schema_id) schemaId = r.schema_id;
-                if (!credDefId && r.cred_def_id) credDefId = r.cred_def_id;
-                if (!issuerDid && r.issuer_did) issuerDid = r.issuer_did;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Traverse all children (excluding massive crypto proofs)
-    for (const [k, v] of Object.entries(parsed)) {
-      if (k === "key_correctness_proof" || k === "witness" || k === "a_prime" || k === "c_prime") continue;
-      if (v && (typeof v === "object" || typeof v === "string")) {
-        searchRecursive(v, depth + 1);
-      }
-    }
-  };
-
-  searchRecursive(record);
-
-  // Cross-reference with catalogSchemas if available and still missing
-  const schemasList =
-    Array.isArray(catalogSchemas) && catalogSchemas.length > 0
-      ? catalogSchemas
-      : _cachedCatalogSchemas;
-  if ((!schemaId || !credDefId) && schemasList.length > 0) {
-    // 1. Match by schemaId or credDefId on record
-    const matchById = schemasList.find(
-      (s) => (schemaId && (s.schemaId === schemaId || s.schema_id === schemaId)) || 
-             (credDefId && (s.credentialDefinitions?.some((cd) => cd.credDefId === credDefId || cd.cred_def_id === credDefId) || s.credDefId === credDefId || s.cred_def_id === credDefId))
-    );
-    if (matchById) {
-      if (!schemaId) schemaId = matchById.schemaId || matchById.schema_id;
-      if (!credDefId) credDefId = matchById.credentialDefinitions?.[0]?.credDefId || matchById.credDefId || matchById.cred_def_id;
-      if (!issuerDid && schemaId && schemaId.includes(":")) issuerDid = schemaId.split(":")[0];
-    } else {
-      // 2. Match by comment / requestName
-      const reqName = String(record.requestName || record.name || record.comment || "").toLowerCase();
-      const matchByName = schemasList.find((s) => {
-        const sName = String(s.schemaName || s.name || "").toLowerCase();
-        return sName && (reqName.includes(sName) || sName.includes(reqName));
-      });
-      if (matchByName) {
-        if (!schemaId) schemaId = matchByName.schemaId || matchByName.schema_id;
-        if (!credDefId) credDefId = matchByName.credentialDefinitions?.[0]?.credDefId || matchByName.credDefId || matchByName.cred_def_id;
-        if (!issuerDid && schemaId && schemaId.includes(":")) issuerDid = schemaId.split(":")[0];
-      } else {
-        // 3. Match by revealed claims / attributes
-        const claimKeys = Object.keys(record.revealed_attributes || record.revealedClaims || {}).map((k) =>
-          k.toLowerCase().replace(/[\s_-]+/g, "")
-        );
-        if (claimKeys.length > 0) {
-          const matchByAttrs = schemasList.find((s) => {
-            const schemaAttrs = (s.attributes || []).map((a) => String(a).toLowerCase().replace(/[\s_-]+/g, ""));
-            return schemaAttrs.some((sa) => claimKeys.includes(sa));
-          });
-          if (matchByAttrs) {
-            if (!schemaId) schemaId = matchByAttrs.schemaId || matchByAttrs.schema_id;
-            if (!credDefId) credDefId = matchByAttrs.credentialDefinitions?.[0]?.credDefId || matchByAttrs.credDefId || matchByAttrs.cred_def_id;
-            if (!issuerDid && schemaId && schemaId.includes(":")) issuerDid = schemaId.split(":")[0];
-          }
-        }
-      }
-    }
-
-    // 4. If still missing, use first available schema in catalog
-    if ((!schemaId || !credDefId) && schemasList.length > 0) {
-      const first = schemasList[0];
-      if (first) {
-        if (!schemaId) schemaId = first.schemaId || first.schema_id || first.id;
-        if (!credDefId) credDefId = first.credentialDefinitions?.[0]?.credDefId || first.credDefId || first.cred_def_id;
-        if (!issuerDid && schemaId && schemaId.includes(":")) issuerDid = schemaId.split(":")[0];
-      }
-    }
-  }
-
-  // Derive issuerDid from credDefId or schemaId if missing
-  if (!issuerDid) {
-    if (credDefId && typeof credDefId === "string" && credDefId.includes(":")) {
-      issuerDid = credDefId.split(":")[0];
-    } else if (schemaId && typeof schemaId === "string" && schemaId.includes(":")) {
-      issuerDid = schemaId.split(":")[0];
-    }
-  }
-
-  // Ensure authoritative fallback matching actual ledger deployment if unrevealed
-  if (!schemaId) {
-    schemaId = "WRfXPg8EcRocfd24AZH356:2:EmploymentCertificate:1.0";
-  }
-  if (!credDefId) {
-    credDefId = "WRfXPg8EcRocfd24AZH356:3:CL:1001:default";
-  }
-  if (!issuerDid) {
-    issuerDid = credDefId ? credDefId.split(":")[0] : "WRfXPg8EcRocfd24AZH356";
-  }
-  if (!revRegId) {
-    revRegId = "WRfXPg8EcRocfd24AZH356:4:CL_ACCUM:default:1-100";
-  }
-
-  return { schemaId, credDefId, revRegId, issuerDid, timestamp };
-};
-
 export const verifierService = {
   getStats: async () => {
     try {
@@ -2544,9 +1984,9 @@ export const verifierService = {
       const u = JSON.parse(localStorage.getItem("user") || "{}");
       if (u.did) return { did: u.did };
       const res = await verifierApi.getDashboardStats().catch(() => null);
-      return { did: res?.verifier_did || res?.data?.verifier_did || "did:sov:WRfXPg8EcRocfd24AZH356" };
+      return { did: res?.verifier_did || res?.data?.verifier_did || null };
     } catch {
-      return { did: "did:sov:WRfXPg8EcRocfd24AZH356" };
+      return { did: null };
     }
   },
 
@@ -2561,26 +2001,7 @@ export const verifierService = {
     }
   },
 
-  getCatalog: async (query) => {
-    try {
-      const res = await verifierApi.getCredentialCatalog(query);
-      if (res?.data) {
-        const rawList = Array.isArray(res.data)
-          ? res.data
-          : Array.isArray(res.data.results)
-          ? res.data.results
-          : Array.isArray(res.data.schemas)
-          ? res.data.schemas
-          : [];
-        if (rawList.length > 0) {
-          _cachedCatalogSchemas = rawList;
-        }
-      }
-      return res;
-    } catch {
-      return verifierApi.getCredentialCatalog(query);
-    }
-  },
+  getCatalog: (query) => verifierApi.getCredentialCatalog(query),
 
   createProofRequest: async (payload, options = {}) => {
     return verifierService.requestProof(payload, options);
@@ -2594,20 +2015,11 @@ export const verifierService = {
     const schemaId = payload.schema_id || payload.schemaId || undefined;
     const credDefId = payload.cred_def_id || payload.credDefId || undefined;
 
-    const restrictions = [];
-    if (credDefId) restrictions.push({ cred_def_id: credDefId });
-    if (schemaId) restrictions.push({ schema_id: schemaId });
-    if (Array.isArray(payload.restrictions) && payload.restrictions.length > 0) {
-      payload.restrictions.forEach((r) => {
-        if (r && typeof r === "object" && Object.keys(r).length > 0) {
-          restrictions.push(r);
-        }
-      });
-    }
+    const restrictions = proofRestrictions(schemaId, credDefId, payload.restrictions);
 
     // Build Indy requested_attributes format
     const indyRequestedAttributes = {};
-    const attrList = (payload.requestedAttributes || payload.attributes || []).map((attr, idx) => {
+    const attrList = (payload.requested_attributes || payload.requestedAttributes || payload.attributes || []).map((attr, idx) => {
       const attrName = typeof attr === "string" ? attr : attr.name || attr.label || `attribute_${idx + 1}`;
       const referent = `attr_${idx + 1}_${attrName.replace(/[^a-zA-Z0-9_]/g, "_")}`;
       indyRequestedAttributes[referent] = {
@@ -2619,7 +2031,7 @@ export const verifierService = {
 
     // Build Indy requested_predicates format
     const indyRequestedPredicates = {};
-    const predicateList = (payload.requestedPredicates || payload.predicates || []).map((pr, idx) => {
+    const predicateList = (payload.requested_predicates || payload.requestedPredicates || payload.predicates || []).map((pr, idx) => {
       const attr = pr.name || pr.attribute || "";
       const op = pr.p_type || pr.operator || ">=";
       const val = Number(pr.p_value ?? pr.value ?? 0);
@@ -2653,7 +2065,8 @@ export const verifierService = {
       comment,
       ...(schemaId ? { schemaId, schema_id: schemaId } : {}),
       ...(credDefId ? { credDefId, cred_def_id: credDefId } : {}),
-      auto_verify: payload.auto_verify !== undefined ? Boolean(payload.auto_verify) : false,
+      allow_unrestricted: payload.allow_unrestricted === true || payload.allowUnrestricted === true,
+      auto_verify: (payload.auto_verify ?? payload.autoVerify) === true,
       auto_remove: false,
       revealedAttributes: attrList,
       predicates: predicateList,
@@ -2696,7 +2109,6 @@ export const verifierService = {
       const normalized = (Array.isArray(rawList) ? rawList : []).map((item, idx) => {
         const v = item?.pres_ex_record || item?.record || item;
         const id = v.id || v.presExId || v.pres_ex_id || `verif-${idx + 1}`;
-        const verified = v.verified === true || v.verified === "true";
         const connId = v.connectionId || v.connection_id;
         const conn = connectionMap[connId] || {};
 
@@ -2712,11 +2124,6 @@ export const verifierService = {
           v.proof_request ||
           item?.proof_request ||
           {};
-
-        const reqAttrsMap = presReq.requested_attributes || {};
-        const reqAttrsList = Array.isArray(v.requestedAttributes || item?.requestedAttributes)
-          ? (v.requestedAttributes || item?.requestedAttributes)
-          : [];
 
         // Extract revealed claims / attributes recursively across all depths and formats
         const revealedClaims = {};
@@ -2742,37 +2149,18 @@ export const verifierService = {
 
         const holderName = nameInClaims || connLabel || v.holderName || v.holder_name || "Connected Holder";
 
-        let stateStr = String(v.state || "").toLowerCase().replace(/-/g, "_");
-        if (stateStr === "done" && verified) {
-          stateStr = "verified";
-        }
-        if (stateStr === "presentation_sent" && v.role === "verifier") {
-          stateStr = "presentation_received";
-        }
-
-        const isRejected = stateStr === "abandoned" || stateStr === "rejected" || stateStr === "failed";
-        const isReceived = stateStr === "presentation_received";
-        const isVerified = verified || stateStr === "verified";
-        // Finished but not verified: the proof failed its checks (for example a revoked credential)
-        const isFailedCheck = stateStr === "done" && !verified;
+        const computedState = verificationState(v);
+        const isRejected = computedState === "rejected";
+        const isVerified = computedState === "verified";
+        const isFailedCheck = computedState === "not_verified";
         const rejectionReason =
           v.error_msg ||
           v.rejection_reason ||
           (isFailedCheck
-            ? "The proof did not pass the checks (for example, a revoked credential)"
+            ? "The proof was not verified."
             : isRejected
-              ? "Declined or cancelled by the holder"
+              ? "Declined or cancelled"
               : null);
-
-        const computedState = isRejected
-          ? "rejected"
-          : isFailedCheck
-          ? "not_verified"
-          : isReceived
-          ? "presentation_received"
-          : isVerified
-          ? "verified"
-          : stateStr || "request_sent";
 
         const reqProof =
           safeParseJson(v.requested_proof) ||
@@ -2790,14 +2178,7 @@ export const verifierService = {
           safeParseJson(v.by_format?.pres?.anoncreds) ||
           (reqProof && Object.keys(reqProof).length > 0 ? { requested_proof: reqProof } : {});
 
-        const ledgerIds = extractLedgerIdentifiers({
-          ...item,
-          ...v,
-          raw: v,
-          presentation: presObj,
-          presentation_request: presReq,
-          requested_proof: reqProof,
-        }, _cachedCatalogSchemas);
+        const ledgerIds = extractLedgerIdentifiers({ ...item, ...v, presentation: presObj });
 
         return {
           id,
@@ -2811,13 +2192,7 @@ export const verifierService = {
           requestName: presReq.name || v.name || v.display_title || "Credential Verification",
           comment: v.comment || presReq.name || "Credential Verification",
           state: computedState,
-          status: isRejected
-            ? "rejected"
-            : isReceived
-            ? "presentation_received"
-            : isVerified
-            ? "verified"
-            : (v.display_status || computedState || "pending"),
+          status: computedState,
           verified: isVerified ? "true" : "false",
           verifiedAt: v.verifiedAt || v.completed_at || null,
           created_at: v.created_at || v.createdAt || v.updated_at || null,
@@ -2872,7 +2247,7 @@ export const verifierService = {
           item.revealed_attributes = claims;
           item.revealedClaims = claims;
         }
-        const ledgerIds = extractLedgerIdentifiers(item, _cachedCatalogSchemas);
+        const ledgerIds = extractLedgerIdentifiers(item);
         item.schema_id = ledgerIds.schemaId;
         item.schemaId = ledgerIds.schemaId;
         item.cred_def_id = ledgerIds.credDefId;
@@ -3206,7 +2581,7 @@ export const adminService = {
 
   getReservations: async () => {
     try {
-      const res = await adminApi.getPendingRegistrations();
+      const res = await adminApi.getAllRegistrations();
       const rawList = Array.isArray(res?.data)
         ? res.data
         : Array.isArray(res?.data?.registrations)
@@ -3214,7 +2589,7 @@ export const adminService = {
           : Array.isArray(res)
             ? res
             : [];
-      const mapped = rawList.map((item) => {
+      const mapped = rawList.filter(reviewStatus).map((item) => {
         const isEmailVerified = Boolean(
           item.emailVerified ??
           item.isEmailVerified ??
@@ -3355,23 +2730,8 @@ export const adminService = {
           wallet_name: item.walletName || `${cleanUsername.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}_subwallet`,
           emailVerified: isEmailVerified,
           verificationMethod: item.verificationMethod || item.verificationData?.verificationMethod || "email",
-          state:
-            item.registrationStatus === "APPROVED" ||
-            item.registration_status === "APPROVED" ||
-            item.status === "approved" ||
-            Boolean(item.approvedAt)
-              ? "approved"
-              : item.registrationStatus === "REJECTED" ||
-                  item.registration_status === "REJECTED" ||
-                  item.status === "rejected"
-                ? "denied"
-                : "pending",
-          provisioning_status:
-            item.registrationStatus === "APPROVED" ||
-            item.registration_status === "APPROVED" ||
-            Boolean(item.approvedAt)
-              ? "completed"
-              : "pending",
+          ...reviewStatus(item),
+          updated_at: item.approvedAt || item.approved_at || item.updatedAt || item.updated_at,
           created_at: item.createdAt || item.created_at || new Date().toISOString(),
           state_notes: item.state_notes || item.rejectionReason || "Awaiting Governance Review",
           raw: item,
@@ -3379,8 +2739,7 @@ export const adminService = {
       });
       return { success: true, data: mapped };
     } catch (err) {
-      console.warn("Failed to fetch pending registrations in live mode:", err);
-      return { success: true, data: [] };
+      return { success: false, message: err?.message || "Registration history unavailable" };
     }
   },
 
@@ -3533,9 +2892,34 @@ export const adminService = {
         let detailsStr;
         if (typeof log.details === "object" && log.details !== null) {
           try {
-            detailsStr = Object.entries(log.details)
-              .map(([k, v]) => `${k}: ${v}`)
-              .join(", ");
+            const d = log.details;
+            const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+            if (d.deleted_username || d.deletedUsername || d.deleted_user_id || d.deletedUserId) {
+              const who = d.deleted_username || d.deletedUsername || d.deleted_user_id || d.deletedUserId;
+              const meta = [d.deleted_user_role || d.deletedUserRole, d.deleted_user_email || d.deletedUserEmail].filter(Boolean).join(", ");
+              const actorName = d.deleted_by_username || log.display_name || log.user_label || (!uuidPattern.test(String(d.deleted_by || "")) ? d.deleted_by : "Admin");
+              const purgedObj = d.purged_rows || d.purgedRows;
+              const purgedTotal = purgedObj && typeof purgedObj === "object"
+                ? Object.values(purgedObj).reduce((acc, n) => acc + (Number(n) || 0), 0)
+                : 0;
+              const parts = [
+                `Deleted user: ${who}${meta ? ` (${meta})` : ""}`,
+                actorName ? `By: ${actorName}` : null,
+                d.wallet_removed !== undefined ? `Wallet removed: ${d.wallet_removed ? "Yes" : "No"}` : null,
+                purgedTotal > 0 ? `Records cleaned: ${purgedTotal}` : null,
+              ].filter(Boolean);
+              detailsStr = parts.join(" • ");
+            } else {
+              const hiddenKeys = new Set(["deleted_by", "deleted_user_id", "deletedUserId", "target_user_id", "targetUserId", "user_id", "userId", "admin_id"]);
+              detailsStr = Object.entries(d)
+                .filter(([k, v]) => !(hiddenKeys.has(k) && uuidPattern.test(String(v || ""))))
+                .map(([k, v]) => {
+                  const label = k.replace(/_/g, " ");
+                  const val = typeof v === "boolean" ? (v ? "Yes" : "No") : (typeof v === "object" && v !== null ? JSON.stringify(v) : v);
+                  return `${label}: ${val}`;
+                })
+                .join(", ");
+            }
           } catch {
             detailsStr = JSON.stringify(log.details);
           }
@@ -3561,7 +2945,7 @@ export const adminService = {
           event: rawAction,
           category: cat,
           user: log.display_name || log.user_label || log.username || log.userId || log.user || "System Administrator",
-          target: log.target || log.userId || "System Network",
+          target: auditTarget(log),
           details: detailsStr,
           rawDetails: log.details,
           status: log.status || "success",

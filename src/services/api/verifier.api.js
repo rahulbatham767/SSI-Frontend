@@ -71,18 +71,8 @@ export const verifierApi = {
 
   // 2. Proof Verification
   async verifyPresentation(presExId) {
-    try {
-      const res = await apiClient.post(ENDPOINTS.VERIFIER.VERIFICATION_VERIFY(presExId));
-      return res.data;
-    } catch (err) {
-      // Fallback to ACA-Py 2.0 direct endpoint if custom route not present
-      try {
-        const fbRes = await apiClient.post(`/present-proof-2.0/records/${presExId}/verify-presentation`);
-        return fbRes.data;
-      } catch {
-        throw err;
-      }
-    }
+    const res = await apiClient.post(ENDPOINTS.VERIFIER.VERIFICATION_VERIFY(presExId));
+    return res.data;
   },
 
   async rejectPresentation(presExId, reason = "Verifier rejected presentation") {

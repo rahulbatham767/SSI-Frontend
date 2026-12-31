@@ -132,6 +132,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
 
       if (uRes?.success) setUsers(uRes.data || []);
       if (resRes?.success) setReservations(resRes.data || []);
+      else message.error("Could not load registration history");
       if (tenRes?.success) setTenants(tenRes.data || []);
       if (srvRes?.success) setServerConfig(srvRes.data || {});
       if (logRes?.success) setAuditLogs(logRes.data || []);
@@ -156,6 +157,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
         if (isMounted) {
           if (uRes?.success) setUsers(uRes.data || []);
           if (resRes?.success) setReservations(resRes.data || []);
+          else message.error("Could not load registration history");
           if (tenRes?.success) setTenants(tenRes.data || []);
           if (srvRes?.success) setServerConfig(srvRes.data || {});
           if (logRes?.success) setAuditLogs(logRes.data || []);
@@ -657,6 +659,8 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
         <Space size={4} wrap>
           <StatusTag tone="ok" label="Approved" />
           {provisioningStatus === "completed" && <StatusTag tone="info" label="Account ready" />}
+          {provisioningStatus === "in_progress" && <StatusTag tone="warn" label="Setup pending" />}
+          {provisioningStatus === "failed" && <StatusTag tone="bad" label="Setup failed" />}
         </Space>
       );
     }
@@ -1682,9 +1686,8 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                 />
               ) : selectedRequestForReview.state === "approved" ? (
                 <Alert
-                  message="Approved and active"
-                  description={`Approved on ${selectedRequestForReview.updated_at ? new Date(selectedRequestForReview.updated_at).toLocaleDateString() : "Recent Date"}. Sovereign sub-wallet enclave (${selectedRequestForReview.wallet_name || selectedRequestForReview.username + '_subwallet'}) provisioned in ACA-Py multi-tenancy.`}
-                  type="success"
+                  message={renderRequestStatusTag("approved", selectedRequestForReview.provisioning_status)}
+                  type={selectedRequestForReview.provisioning_status === "completed" ? "success" : "warning"}
                   showIcon
                   style={{ borderRadius: 8 }}
                 />
@@ -2036,20 +2039,11 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                       </Button>
                     </Popconfirm>
                   </Space>
-                ) : (
-                  <Button
-                    type="primary"
-                    onClick={() => {
-                      setIsReviewModalOpen(false);
-                      setSelectedRequestForReview(null);
-                      setShowRejectInput(false);
-                      setIsEditingPhone(false);
-                      setCustomPhoneInput("");
-                    }}
-                  >
-                    Close
+                ) : selectedRequestForReview.provisioning_status === "failed" ? (
+                  <Button loading={reviewActionProcessing} onClick={() => handleApproveRequest(selectedRequestForReview)}>
+                    Retry account setup
                   </Button>
-                )}
+                ) : null}
               </div>
             </div>
           )}
@@ -2226,9 +2220,28 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                 {selectedAuditLog.target || "System Network"}
               </Descriptions.Item>
               <Descriptions.Item label="Event Description">
-                {typeof selectedAuditLog.details === "object" && selectedAuditLog.details !== null
-                  ? JSON.stringify(selectedAuditLog.details, null, 2)
-                  : String(selectedAuditLog.details || "Administrative event logged.")}
+                {typeof selectedAuditLog.details === "object" && selectedAuditLog.details !== null ? (
+                  <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12 }}>
+                    {JSON.stringify(selectedAuditLog.details, null, 2)}
+                  </pre>
+                ) : String(selectedAuditLog.details || "").includes(" • ") ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {String(selectedAuditLog.details)
+                      .split(" • ")
+                      .map((part, i) => {
+                        const sep = part.indexOf(": ");
+                        return sep > 0 ? (
+                          <div key={i}>
+                            <strong>{part.slice(0, sep)}:</strong> {part.slice(sep + 2)}
+                          </div>
+                        ) : (
+                          <div key={i}>{part}</div>
+                        );
+                      })}
+                  </div>
+                ) : (
+                  String(selectedAuditLog.details || "Administrative event logged.")
+                )}
               </Descriptions.Item>
               <Descriptions.Item label="Recorded Timestamp">
                 {(() => {

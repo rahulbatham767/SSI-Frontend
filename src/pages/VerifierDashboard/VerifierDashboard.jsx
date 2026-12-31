@@ -24,7 +24,6 @@ import {
 import {
   SafetyCertificateOutlined,
   CheckCircleOutlined,
-  MinusCircleOutlined,
   ClockCircleOutlined,
   CloseCircleOutlined,
   PlusOutlined,
@@ -44,7 +43,6 @@ import {
   QuestionCircleOutlined,
   SendOutlined,
   SyncOutlined,
-  LoadingOutlined,
   BankOutlined,
 } from "@ant-design/icons";
 import StatusTag from "../../components/status/StatusTag";
@@ -63,11 +61,11 @@ import { verifierApi, directoryApi } from "../../services/api/index.js";
 import {
   verifierService,
   extractAllDisclosedClaims,
-  safeParseJson,
   getCleanClaimTags,
   formatClaimLabel,
-  extractLedgerIdentifiers,
 } from "../../services/apiClient";
+import { useAuth } from "../../context/AuthContext";
+import { cancellationMessage, extractLedgerIdentifiers, verificationState } from "../../contracts/verifier.js";
 import { websocketClient } from "../../services/websocket";
 import "./VerifierDashboard.css";
 import { pageTitle, PORTAL_NAMES } from "../../copy/terms";
@@ -197,7 +195,7 @@ const dropSharedValues = (record) => {
 
 export const getDisclosedAttributes = (record) => {
   if (!record) return [];
-  return extractAllDisclosedClaims(record);
+  return record.values_kept === false ? [] : extractAllDisclosedClaims(record);
 };
 
 /**
@@ -223,13 +221,13 @@ export const getPredicateResults = (record) => {
             results.push({
               name: k,
               condition: v.condition || `${v.p_type || ">="} ${v.p_value || ""}`,
-              satisfied: v.satisfied !== false,
+              satisfied: v.satisfied === true || v.satisfied === "true",
             });
           } else {
             results.push({
               name: k,
-              condition: "Satisfied",
-              satisfied: Boolean(v),
+              condition: "Requested condition",
+              satisfied: v === true || v === "true",
             });
           }
         }
@@ -516,6 +514,18 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [presentations, setPresentations] = useState([]);
+  const { user } = useAuth();
+  const owner = user?.userId || user?.id;
+  const hiddenKey = owner ? "verifier.hidden." + owner : null;
+  const [hiddenIds, setHiddenIds] = useState(() => {
+    try {
+      const ids = hiddenKey && JSON.parse(sessionStorage.getItem(hiddenKey));
+      return Array.isArray(ids) ? ids : [];
+    } catch {
+      return [];
+    }
+  });
+  const detailRequest = useRef(0);
   const [connections, setConnections] = useState([]);
   const [searchFilter, setSearchFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -523,14 +533,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   const [historyFilter, setHistoryFilter] = useState("all");
   const [connectionSearch, setConnectionSearch] = useState("");
 
-  const [currentVerifierDID, setCurrentVerifierDID] = useState(() => {
-    try {
-      const u = JSON.parse(localStorage.getItem("user") || "{}");
-      return u?.did || "did:sov:verifier";
-    } catch {
-      return "did:sov:verifier";
-    }
-  });
+  const [currentVerifierDID, setCurrentVerifierDID] = useState(user?.did || null);
 
   // Modals
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
@@ -974,68 +977,79 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         ]
       : [];
 
-    const restrictions =
-      hasRestrictions && restrictionIssuerDid.trim()
-        ? [{ issuer_did: restrictionIssuerDid.trim() }]
-        : [];
-
-    // The backend refuses a request with nothing to trust (the person could type any value).
-    // Say so here in plain words instead of showing the API's message.
-    const hasTrustAnchor =
-      Boolean(catalogSchema?.schemaId || catalogSchema?.credentialDefinitions?.[0]?.credDefId) ||
-      restrictions.length > 0;
-    if (!hasTrustAnchor) {
-      message.warning(
-        "Choose a document type from the Document list, or turn on 'Only accept documents from one organization', so the details must come from a document you trust."
-      );
+    if (hasRestrictions && !restrictionIssuerDid.trim()) {
+      message.warning("Enter an organization ID address or uncheck the restriction option");
       return;
     }
 
+    const restrictions =
+      hasRestrictions && restrictionIssuerDid.trim()
+        ? [{ issuer_id: restrictionIssuerDid.trim() }]
+        : [];
+
+    const hasTrustAnchor =
+      Boolean(catalogSchema?.schemaId || catalogSchema?.credentialDefinitions?.[0]?.credDefId) ||
+      restrictions.length > 0;
+
     const payload = {
       name: values.requestName || "Custom Proof Request",
-      connectionId: values.connectionId,
-      ...(catalogSchema?.schemaId ? { schemaId: catalogSchema.schemaId } : {}),
+      connection_id: values.connectionId,
+      ...(catalogSchema?.schemaId ? { schema_id: catalogSchema.schemaId } : {}),
       ...(catalogSchema?.credentialDefinitions?.[0]?.credDefId
-        ? { credDefId: catalogSchema.credentialDefinitions[0].credDefId }
+        ? { cred_def_id: catalogSchema.credentialDefinitions[0].credDefId }
         : {}),
-      requestedAttributes: requestedAttributes.map((attr) => ({
+      requested_attributes: requestedAttributes.map((attr) => ({
         name: attr.name,
         label: attr.label || attr.name,
       })),
-      requestedPredicates: predicates,
+      requested_predicates: predicates,
       restrictions,
+      ...(hasTrustAnchor ? {} : { allow_unrestricted: true }),
       comment: values.comment || "Proof verification requested via Verifier Portal",
       auto_verify: !manualReviewEnabled,
     };
 
+    if (!hasTrustAnchor) {
+      Modal.confirm({
+        title: "Send an unrestricted proof request?",
+        content: "Any issuer may qualify. Some answers may be self-attested. Review their source before accepting them.",
+        okText: "Send for manual review",
+        onOk: () => dispatchProofRequest({ ...payload, auto_verify: false }, forceOverrideInFlight),
+      });
+      return;
+    }
     await dispatchProofRequest(payload, forceOverrideInFlight);
   };
 
+  const finishReview = (exchangeId, state, reason) => {
+    if (selectedRecordForDetails?.presentation_exchange_id !== exchangeId) return;
+    detailRequest.current += 1;
+    setSelectedRecordForDetails((current) => {
+      if (current?.presentation_exchange_id !== exchangeId) return current;
+      if (state !== "verified" && !isUnsuccessful(state)) return null;
+      return {
+        ...dropSharedValues(current),
+        state,
+        status: state,
+        verified: state === "verified" ? "true" : "false",
+        rejection_reason: reason,
+        completed_at: new Date().toISOString(),
+      };
+    });
+  };
+
   const handleApproveVerify = async (exchangeId) => {
-    try {
-      const res = await verifierService.verifyPresentation(exchangeId);
-      if (res?.success) {
-        message.success("Verified. The shared details are genuine.");
-        await loadData();
-        if (
-          selectedRecordForDetails?.presentation_exchange_id === exchangeId ||
-          selectedRecordForDetails?.id === exchangeId
-        ) {
-          const updated = {
-            ...dropSharedValues(selectedRecordForDetails),
-            state: "verified",
-            status: "verified",
-            verified: "true",
-            completed_at: new Date().toISOString(),
-          };
-          setSelectedRecordForDetails(updated);
-        }
-      } else {
-        message.error(res?.message || "The shared details could not be verified");
-      }
-    } catch (err) {
-      message.error(describeApiError(err, "The shared details could not be verified"));
+    const res = await verifierService.verifyPresentation(exchangeId);
+    if (!res?.success) {
+      message.error(res?.message || "The shared details could not be verified");
+      return;
     }
+    const state = verificationState(res.data ?? res);
+    if (state === "verified") message.success("Proof verified.");
+    else if (isUnsuccessful(state)) message.error("The proof was not verified.");
+    else message.info("No verification result yet. Check the request status.");
+    finishReview(exchangeId, state);
+    await loadData();
   };
 
   const handleRejectPresentation = async (exchangeId) => {
@@ -1044,22 +1058,9 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     try {
       const res = await verifierService.rejectPresentation(exchangeId, reason);
       if (res?.success) {
-        message.info("Rejected. The person has been told.");
+        message.info(cancellationMessage(res.data));
+        finishReview(exchangeId, "rejected", reason);
         await loadData();
-        if (
-          selectedRecordForDetails?.presentation_exchange_id === exchangeId ||
-          selectedRecordForDetails?.id === exchangeId
-        ) {
-          const updated = {
-            ...dropSharedValues(selectedRecordForDetails),
-            state: "abandoned",
-            status: "rejected",
-            verified: "false",
-            rejection_reason: reason,
-            completed_at: new Date().toISOString(),
-          };
-          setSelectedRecordForDetails(updated);
-        }
       } else {
         message.error(res?.message || "It could not be rejected");
       }
@@ -1069,6 +1070,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   };
 
   const handleOpenDetails = async (record) => {
+    const request = ++detailRequest.current;
     setSelectedRecordForDetails(record);
     const exId = record.presentation_exchange_id || record.id || record.presExId;
     if (exId) {
@@ -1077,24 +1079,9 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         const detailData = res?.data || res;
         if (detailData && typeof detailData === "object") {
           setSelectedRecordForDetails((prev) => {
-            const current = prev || record;
-            const isVerified =
-              current.state === "verified" ||
-              current.state === "done" ||
-              current.verified === true ||
-              current.verified === "true" ||
-              detailData.verified === true ||
-              detailData.verified === "true" ||
-              detailData.state === "verified" ||
-              detailData.state === "done";
-
-            const computedState = isVerified
-              ? "verified"
-              : detailData.state === "presentation_received"
-                ? "presentation_received"
-                : detailData.state === "abandoned" || detailData.state === "rejected"
-                  ? "abandoned"
-                  : current.state || detailData.state;
+            if (!prev || request !== detailRequest.current) return prev;
+            const current = prev;
+            const computedState = verificationState(detailData);
 
             const mergedPres = detailData.presentation || current.presentation || {};
             const mergedReqProof =
@@ -1114,14 +1101,14 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               raw: { ...(current.raw || {}), ...(detailData.raw || detailData || {}) },
               presentation: mergedPres,
               requested_proof: mergedReqProof,
-            }, catalogSchemas);
+            });
 
             return {
               ...current,
               ...detailData,
               id: detailData.id || current.id,
               presentation_exchange_id:
-                detailData.presExId || detailData.id || current.presentation_exchange_id || exId,
+                detailData.presExId || detailData.pres_ex_id || current.presentation_exchange_id || exId,
               presentation: mergedPres,
               requested_proof: mergedReqProof,
               raw: { ...(current.raw || {}), ...(detailData.raw || detailData || {}) },
@@ -1140,8 +1127,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               issuer_did: ledgerIds.issuerDid,
               issuerDid: ledgerIds.issuerDid,
               state: computedState,
-              status: isVerified ? "verified" : computedState,
-              verified: isVerified ? "true" : current.verified,
+              status: computedState,
+              verified: computedState === "verified" ? "true" : "false",
             };
           });
         }
@@ -1152,12 +1139,13 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
       // The shared values are read live from the verifier agent, and only while they are kept:
       // after the verifier decides, the backend removes them and says so (values_kept: false).
       try {
+        if (request !== detailRequest.current) return;
         const claimsRes = await verifierApi.getVerificationClaims(exId);
         const claims = claimsRes?.data || {};
         const revealed = claims.revealed_claims || {};
         const kept = claims.values_kept !== false;
         setSelectedRecordForDetails((prev) => {
-          if (!prev) return prev;
+          if (!prev || request !== detailRequest.current) return prev;
           return {
             ...prev,
             values_kept: kept,
@@ -1177,18 +1165,15 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
     }
   };
 
-  const handleDeletePresentation = async (exchangeId) => {
+  const updateHidden = (ids) => {
+    setHiddenIds(ids);
     try {
-      await verifierService.deletePresentation(exchangeId);
-      message.success("Record deleted");
-      if (selectedRecordForDetails?.presentation_exchange_id === exchangeId) {
-        setSelectedRecordForDetails(null);
-      }
-      loadData();
-    } catch (err) {
-      message.error(describeApiError(err, "The record could not be deleted"));
+      if (hiddenKey) sessionStorage.setItem(hiddenKey, JSON.stringify(ids));
+    } catch {
+      message.info("Hidden requests will reappear when you reload this page.");
     }
   };
+  const visibleRequests = presentations.filter((p) => !hiddenIds.includes(p.presentation_exchange_id));
 
   // Status-derived datasets
   const verifiedCount = presentations.filter(
@@ -1228,7 +1213,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   };
 
   // Top header DID badge
-  const didBadgeAction = (
+  const didBadgeAction = currentVerifierDID && (
     <div
       onClick={handleCopyDID}
       title="Your organization's digital identity address. Click to copy it."
@@ -1241,7 +1226,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
   );
 
   // Filtered Proof Requests
-  const filteredPresentations = presentations.filter((p) => {
+  const filteredPresentations = visibleRequests.filter((p) => {
     const idStr = p.presentation_exchange_id || p.id || "";
     const holderStr = getHolderDisplayName(p, connections);
     const nameStr = p.name || p.requestName || "";
@@ -1486,8 +1471,8 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
 
             <Popconfirm
               title="Remove this record from your list?"
-              description="It is only hidden from this list."
-              onConfirm={() => handleDeletePresentation(exId)}
+              description="Hide this request in this tab. The record and verification history are kept."
+              onConfirm={() => updateHidden([...hiddenIds, exId])}
               okText="Yes"
               cancelText="No"
             >
@@ -1662,7 +1647,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
         const isVerified = record.state === "verified" || record.verified === "true";
         return isVerified ? (
           <span style={{ fontSize: 12, color: "var(--success-text)" }}>
-            <CheckCircleOutlined style={{ marginRight: 4 }} /> Genuine and not cancelled
+            <CheckCircleOutlined style={{ marginRight: 4 }} /> Proof verified
           </span>
         ) : (
           <span style={{ fontSize: 12, color: "var(--danger-text)" }}>
@@ -1734,7 +1719,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               <StatCard
                 title="VERIFIED"
                 value={verifiedCount}
-                label="Confirmed genuine"
+                label="Verified proofs"
                 accent={{
                   color: "var(--primary-color)",
                   bg: "var(--primary-light)",
@@ -1785,11 +1770,11 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                   <span className="verifier-did-label">
                     Organization ID address:
                   </span>{" "}
-                  <code className="verifier-did-code">{currentVerifierDID}</code>
+                  <code className="verifier-did-code">{currentVerifierDID || "Unavailable"}</code>
                 </div>
               </div>
               <div className="verifier-did-banner-actions">
-                <Button size="small" icon={<CopyOutlined />} onClick={handleCopyDID}>
+                <Button size="small" icon={<CopyOutlined />} disabled={!currentVerifierDID} onClick={handleCopyDID}>
                   Copy
                 </Button>
                 <Button
@@ -1887,7 +1872,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                     </div>
                   </div>
                   <div className="status-mini-desc">
-                    Details confirmed as genuine and not cancelled.
+                    Proofs that passed the requested checks.
                   </div>
                   <Button
                     size="small"
@@ -1960,7 +1945,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               </div>
 
               <Table
-                dataSource={presentations.slice(0, 4)}
+                dataSource={visibleRequests.slice(0, 4)}
                 columns={proofRequestColumns}
                 rowKey={(r) => r.presentation_exchange_id || r.id}
                 loading={loading}
@@ -2002,6 +1987,9 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               </Space>
             </div>
 
+            {hiddenIds.length > 0 && (
+              <Button type="link" onClick={() => updateHidden([])}>Show hidden requests</Button>
+            )}
             {/* Filter toolbar */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -2010,35 +1998,35 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                   type={statusFilter === "all" ? "primary" : "default"}
                   onClick={() => setStatusFilter("all")}
                 >
-                  All ({presentations.length})
+                  All ({visibleRequests.length})
                 </Button>
                 <Button
                   size="small"
                   type={statusFilter === "presentation_received" ? "primary" : "default"}
                   onClick={() => setStatusFilter("presentation_received")}
                 >
-                  Details received ({presentationsAwaitingVerification.length})
+                  Details received ({visibleRequests.filter((p) => p.state === "presentation_received").length})
                 </Button>
                 <Button
                   size="small"
                   type={statusFilter === "awaiting_presentation" ? "primary" : "default"}
                   onClick={() => setStatusFilter("awaiting_presentation")}
                 >
-                  Waiting for the person ({requestsAwaitingHolder.length})
+                  Waiting for the person ({visibleRequests.filter((p) => p.state === "request_sent").length})
                 </Button>
                 <Button
                   size="small"
                   type={statusFilter === "verified" ? "primary" : "default"}
                   onClick={() => setStatusFilter("verified")}
                 >
-                  Verified ({completedPresentations.length})
+                  Verified ({visibleRequests.filter((p) => p.state === "verified").length})
                 </Button>
                 <Button
                   size="small"
                   type={statusFilter === "rejected" ? "primary" : "default"}
                   onClick={() => setStatusFilter("rejected")}
                 >
-                  Not verified or declined ({failedOrRejectedPresentations.length})
+                  Not verified or declined ({visibleRequests.filter((p) => isUnsuccessful(p.state)).length})
                 </Button>
               </div>
 
@@ -2916,7 +2904,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                       steps={[
                         { key: "sent", label: "Request sent" },
                         { key: "shared", label: "Details shared", hint: isReceived || isVerified ? "Received" : isRejected ? "Not shared" : "Waiting for the person" },
-                        { key: "checked", label: "Checked", hint: isVerified ? "Genuine" : isRejected ? "Stopped" : isReceived ? "Your turn" : "" },
+                        { key: "checked", label: "Checked", hint: isVerified ? "Passed" : isRejected ? "Stopped" : isReceived ? "Your turn" : "" },
                         { key: "result", label: "Result" },
                       ]}
                     />
@@ -2929,7 +2917,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                           </div>
                           <div className="verif-result-text">
                             {isVerified
-                              ? "The shared details are genuine and the document has not been cancelled."
+                              ? "The proof passed the requested checks. Self-attested answers are not verified by an issuer."
                               : selectedRecordForDetails.rejection_reason || "This verification did not finish."}
                           </div>
                         </div>
@@ -2945,7 +2933,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                   showIcon
                   icon={<AuditOutlined style={{ fontSize: 18, color: "var(--primary-color)" }} />}
                   message={<strong style={{ fontSize: 13.5 }}>Details shared for you to check</strong>}
-                  description="The person shared the details below. Check them, then choose Verify to confirm they are genuine, or Reject."
+                  description="The person shared the details below. Check them, then choose Verify to check the proof, or Reject."
                   style={{ background: "var(--primary-light)", borderColor: "var(--info-border)" }}
                 />
               )}
@@ -3060,6 +3048,36 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                 );
               })()}
 
+              {/* Unrevealed / Withheld Attributes (proven without revealing values) */}
+              {(() => {
+                const unrevealed =
+                  selectedRecordForDetails.unrevealed_attributes ||
+                  selectedRecordForDetails.unrevealedAttributes ||
+                  [];
+                if (!Array.isArray(unrevealed) || unrevealed.length === 0) return null;
+                return (
+                  <Card
+                    size="small"
+                    title={
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span>Not shared (withheld) ({unrevealed.length})</span>
+                        <span style={{ fontSize: 11, fontWeight: 400, color: "var(--text-muted)" }}>
+                          Proven from the credential without revealing its value
+                        </span>
+                      </div>
+                    }
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {unrevealed.map((attr) => (
+                        <Tag key={attr} color="default" style={{ margin: 0 }}>
+                          {formatClaimLabel(attr)} — Not shared
+                        </Tag>
+                      ))}
+                    </div>
+                  </Card>
+                );
+              })()}
+
               {/* Predicate Proofs */}
               {(() => {
                 const preds = getPredicateResults(selectedRecordForDetails);
@@ -3075,20 +3093,20 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                             justifyContent: "space-between",
                             alignItems: "center",
                             padding: "8px 12px",
-                            background: "var(--success-bg)",
+                            background: "var(--surface-2)",
                             borderRadius: 6,
-                            border: "1px solid var(--success-border)",
+                            border: "1px solid var(--border-color)",
                           }}
                         >
                           <div>
-                            <strong style={{ fontSize: 13, color: "var(--success-text)" }}>{pred.name}</strong>
-                            <div style={{ fontSize: 11.5, color: "var(--success-text)" }}>
+                            <strong style={{ fontSize: 13, color: "var(--text-primary)" }}>{pred.name}</strong>
+                            <div style={{ fontSize: 11.5, color: "var(--text-primary)" }}>
                               Condition: {pred.condition}
                             </div>
                           </div>
-                          <Tag color="green" icon={<CheckCircleOutlined />}>
-                            Met
-                          </Tag>
+                          {selectedRecordForDetails.state === "verified" && pred.satisfied
+                            ? <Tag color="green" icon={<CheckCircleOutlined />}>Met</Tag>
+                            : <Tag>Not confirmed</Tag>}
                         </div>
                       ))}
                     </div>
@@ -3096,110 +3114,9 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                 );
               })()}
 
-              {/* Cryptographic Checks Breakdown */}
-              {(() => {
-                const state = selectedRecordForDetails.state;
-                const isVerified =
-                  state === "verified" ||
-                  state === "done" ||
-                  selectedRecordForDetails.verified === true ||
-                  selectedRecordForDetails.verified === "true" ||
-                  selectedRecordForDetails.status === "verified";
-                const isReceived = state === "presentation_received";
-                const stopped = !isVerified && isUnsuccessful(state);
-                // A tick only for a check that passed; otherwise a neutral mark
-                const checkIcon = (passed) =>
-                  passed ? (
-                    <CheckCircleOutlined style={{ marginTop: 2, fontSize: 16 }} />
-                  ) : (
-                    <MinusCircleOutlined style={{ marginTop: 2, fontSize: 16, color: "var(--text-muted)" }} />
-                  );
-                const notChecked = stopped ? "Not checked, because this verification stopped." : "Not checked yet.";
-                const ledgerIds = extractLedgerIdentifiers(selectedRecordForDetails, catalogSchemas);
-                const hasRevocation = Boolean(ledgerIds.revRegId);
-
-                return (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <div style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>
-                      Checks
-                    </div>
-
-                    {/* Check 1: Proof Signature */}
-                    <div className={`check-result-box ${isVerified ? "pass" : isReceived ? "info" : "warn"}`}>
-                      {checkIcon(isVerified)}
-                      <div>
-                        <strong>Signed by the issuer:</strong>{" "}
-                        {isVerified ? (
-                          <>
-                            Yes, the signature is genuine
-                            {ledgerIds.issuerDid ? (
-                              <> (organization ID address: <code style={{ fontSize: 11 }}>{ledgerIds.issuerDid}</code>)</>
-                            ) : (
-                              "."
-                            )}
-                          </>
-                        ) : isReceived ? (
-                          "Details received. Ready to check."
-                        ) : stopped ? (
-                          notChecked
-                        ) : (
-                          "Waiting for the person to share."
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Check 2: Schema & Cred Def Binding */}
-                    <div className={`check-result-box ${isVerified ? "pass" : isReceived ? "info" : "warn"}`}>
-                      {checkIcon(isVerified)}
-                      <div>
-                        <strong>Right kind of document:</strong>{" "}
-                        {isVerified || isReceived ? (
-                          ledgerIds.credDefId || ledgerIds.schemaId ? (
-                            <>
-                              Yes, it matches the document type you asked for
-                              (Cred Def: <code style={{ fontSize: 11 }}>{ledgerIds.credDefId || ledgerIds.schemaId}</code>).
-                            </>
-                          ) : (
-                            "Yes, it matches the document type you asked for."
-                          )
-                        ) : (
-                          notChecked
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Check 3: Revocation Accumulator Status */}
-                    <div className={`check-result-box ${hasRevocation ? (isVerified ? "pass" : isReceived ? "info" : "warn") : "info"}`}>
-                      {hasRevocation ? (
-                        checkIcon(isVerified)
-                      ) : (
-                        <InfoCircleOutlined style={{ marginTop: 2, fontSize: 16, color: "var(--text-muted)" }} />
-                      )}
-                      <div>
-                        <strong>Not cancelled:</strong>{" "}
-                        {hasRevocation ? (
-                          isVerified ? (
-                            <>
-                              Yes, the issuer has not cancelled it
-                              (Registry: <code style={{ fontSize: 11 }}>{ledgerIds.revRegId}</code>).
-                            </>
-                          ) : isReceived ? (
-                            "Ready to check."
-                          ) : (
-                            notChecked
-                          )
-                        ) : (
-                          "Cancellation was not checked for this request."
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
               {/* Advanced Technical Details Collapsible */}
               {(() => {
-                const ledgerIds = extractLedgerIdentifiers(selectedRecordForDetails, catalogSchemas);
+                const ledgerIds = extractLedgerIdentifiers(selectedRecordForDetails);
                 const exId = selectedRecordForDetails.presentation_exchange_id || selectedRecordForDetails.id;
 
                 return (
@@ -3233,7 +3150,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                                     />
                                   </Space>
                                 ) : (
-                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not set for this request</span>
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not supplied</span>
                                 )}
                               </div>
 
@@ -3253,7 +3170,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                                     />
                                   </Space>
                                 ) : (
-                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not set for this request</span>
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not supplied</span>
                                 )}
                               </div>
 
@@ -3293,7 +3210,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                                     />
                                   </Space>
                                 ) : (
-                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>None (cancellation was not checked)</span>
+                                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Not supplied</span>
                                 )}
                               </div>
 
@@ -3345,17 +3262,6 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
           width={640}
           footer={[
             <Button
-              key="workflow-close-btn"
-              onClick={(e) => {
-                e?.stopPropagation?.();
-                e?.preventDefault?.();
-                setIsWorkflowModalOpen(false);
-              }}
-              style={{ minWidth: 80 }}
-            >
-              Close
-            </Button>,
-            <Button
               key="workflow-got-it-btn"
               type="primary"
               onClick={(e) => {
@@ -3402,7 +3308,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               <div className="workflow-step-badge">4</div>
               <div className="workflow-step-body">
                 <h4>Check it is genuine</h4>
-                <p>The portal confirms the issuer signed the document and has not cancelled it.</p>
+                <p>The portal checks the proof against the request. Revocation is checked when required by the request.</p>
               </div>
             </div>
 
