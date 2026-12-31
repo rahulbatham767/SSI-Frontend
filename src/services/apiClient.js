@@ -1346,6 +1346,11 @@ export const issuerService = {
     const res = await issuerApi.createOnboardingQr(payload);
     return res;
   },
+
+  deleteActivityRecord: async (credExId) => {
+    const res = await issuerApi.deleteCredentialRecord(credExId);
+    return res;
+  },
 };
 
 /**

@@ -107,6 +107,11 @@ export const issuerApi = {
     return res.data;
   },
 
+  async deleteCredentialRecord(credExId) {
+    const res = await apiClient.delete(ENDPOINTS.ISSUER.CREDENTIAL_RECORD_ITEM(credExId));
+    return res.data;
+  },
+
   async getCredentialRecordRevocationStatus(credExId) {
     const res = await apiClient.get(ENDPOINTS.ISSUER.ISSUE_CREDENTIAL_20_REVOCATION_STATUS(credExId));
     return res.data;

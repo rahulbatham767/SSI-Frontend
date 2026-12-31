@@ -1,23 +1,19 @@
 .notifications-page-container {
-  padding: 24px;
+  padding: 0;
 }
 
 .notifications-page-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 20px;
-}
-
-.notifications-page-header h2 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--text-primary);
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
 .notifications-table-card {
   background: var(--surface);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
-  box-shadow: var(--shadow-overlay);
+  box-shadow: none;
 }

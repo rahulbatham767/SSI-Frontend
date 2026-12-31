@@ -62,13 +62,31 @@ export const NotificationBell = () => {
           notifications.slice(0, 5).map((item) => (
             <div
               key={item.id}
+              role="button"
+              tabIndex={0}
               className={`notification-item ${!item.isRead ? "unread" : ""}`}
               onClick={() => handleItemClick(item)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  handleItemClick(item);
+                }
+              }}
             >
-              <div className="notification-item-title">{stripLeadingEmoji(item.title)}</div>
+              <div className="notification-item-title">
+                {!item.isRead && <span className="notification-unread-dot" aria-hidden="true" />}
+                <span>{stripLeadingEmoji(item.title) || "Notification"}</span>
+              </div>
               <div className="notification-item-desc">{item.message}</div>
               <div className="notification-item-time">
-                {item.createdAt ? new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Just now"}
+                {item.createdAt
+                  ? new Date(item.createdAt).toLocaleString([], {
+                      month: "short",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })
+                  : "Just now"}
               </div>
             </div>
           ))

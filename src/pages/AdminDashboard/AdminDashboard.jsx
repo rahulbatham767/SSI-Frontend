@@ -949,7 +949,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
             cancelText="Cancel"
           >
             <Tooltip title="Remove User">
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="Remove user" />
             </Tooltip>
           </Popconfirm>
         </Space>
@@ -1631,7 +1631,7 @@ const AdminDashboard = ({ activeTab = "dashboard" }) => {
                   height: 38,
                   borderRadius: 8,
                   background: selectedRequestForReview?.requested_role === "issuer" ? "var(--primary-light)" : selectedRequestForReview?.requested_role === "verifier" ? "var(--primary-light)" : "var(--success-bg)",
-                  border: `1px solid ${selectedRequestForReview?.requested_role === "issuer" ? "var(--primary-light)" : selectedRequestForReview?.requested_role === "verifier" ? "#EDE9FE" : "var(--success-bg)"}`,
+                  border: `1px solid ${selectedRequestForReview?.requested_role === "issuer" ? "var(--primary-light)" : selectedRequestForReview?.requested_role === "verifier" ? "var(--border-color)" : "var(--success-bg)"}`,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",

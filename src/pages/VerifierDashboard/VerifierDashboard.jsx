@@ -1476,7 +1476,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
               okText="Yes"
               cancelText="No"
             >
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} title="Remove from list" />
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} title="Remove from list" aria-label="Remove from list" />
             </Popconfirm>
           </Space>
         );
@@ -2265,12 +2265,12 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
                       borderRadius: 8,
                       border:
                         requestMode === opt.id
-                          ? "2px solid #2563EB"
-                          : "1px solid var(--border-color, #e2e8f0)",
+                          ? "2px solid var(--primary-color)"
+                          : "1px solid var(--border-color)",
                       background:
                         requestMode === opt.id
                           ? "var(--primary-light)"
-                          : "var(--surface-2, #f8fafc)",
+                          : "var(--surface-2)",
                       cursor: "pointer",
                       transition: "all 0.15s ease",
                     }}
@@ -2627,7 +2627,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
             <div
               style={{
                 background: predicateEnabled ? "var(--success-bg)" : "var(--surface-2, #f8fafc)",
-                border: predicateEnabled ? "1px solid #BBF7D0" : "1px solid var(--border-color, #e2e8f0)",
+                border: predicateEnabled ? "1px solid var(--success-color)" : "1px solid var(--border-color)",
                 borderRadius: 8,
                 padding: 14,
                 marginBottom: 16,
@@ -2690,7 +2690,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
             <div
               style={{
                 background: manualReviewEnabled ? "var(--primary-light)" : "var(--surface-2, #f8fafc)",
-                border: manualReviewEnabled ? "1px solid #BFDBFE" : "1px solid var(--border-color, #e2e8f0)",
+                border: manualReviewEnabled ? "1px solid var(--primary-color)" : "1px solid var(--border-color)",
                 borderRadius: 8,
                 padding: 14,
                 marginBottom: 16,
@@ -2718,7 +2718,7 @@ const VerifierDashboard = ({ activeTab = "dashboard" }) => {
             <div
               style={{
                 background: forceOverrideInFlight ? "var(--warning-bg)" : "var(--surface-2, #f8fafc)",
-                border: forceOverrideInFlight ? "1px solid #FDE68A" : "1px solid var(--border-color, #e2e8f0)",
+                border: forceOverrideInFlight ? "1px solid var(--warning-color)" : "1px solid var(--border-color)",
                 borderRadius: 8,
                 padding: 14,
                 marginBottom: 16,

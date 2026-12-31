@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { Table, Button, Space, Tag, Popconfirm, Card, message } from "antd";
+import { useEffect, useMemo, useState } from "react";
+import { Table, Button, Space, Tag, Popconfirm, Card, Empty, Segmented, message } from "antd";
 import { CheckOutlined, DeleteOutlined, ClearOutlined, SyncOutlined } from "@ant-design/icons";
 import { useDispatch, useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
@@ -24,6 +24,17 @@ export const NotificationsPage = () => {
   const role = useSelector(selectUser)?.role;
   const notifications = useSelector(selectNotifications);
   const loading = useSelector(selectNotificationsLoading);
+  const [filter, setFilter] = useState("all");
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications]
+  );
+
+  const visibleNotifications = useMemo(
+    () => (filter === "unread" ? notifications.filter((n) => !n.isRead) : notifications),
+    [filter, notifications]
+  );
 
   useEffect(() => {
     dispatch(fetchNotifications());
@@ -106,6 +117,7 @@ export const NotificationsPage = () => {
               type="text"
               icon={<CheckOutlined />}
               title="Mark as read"
+              aria-label="Mark notification as read"
               onClick={() => handleMarkRead(record.id)}
             />
           )}
@@ -115,7 +127,7 @@ export const NotificationsPage = () => {
             okText="Delete"
             cancelText="No"
           >
-            <Button type="text" danger icon={<DeleteOutlined />} title="Delete" />
+            <Button type="text" danger icon={<DeleteOutlined />} title="Delete" aria-label="Delete notification" />
           </Popconfirm>
         </Space>
       ),
@@ -126,12 +138,19 @@ export const NotificationsPage = () => {
     <DashboardLayout title="Notifications">
       <div className="notifications-page-container">
         <div className="notifications-page-header">
-          <h2>Notifications</h2>
-          <Space>
-            <Button icon={<SyncOutlined />} onClick={handleRefresh}>
+          <Segmented
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { label: `All (${notifications.length})`, value: "all" },
+              { label: `Unread (${unreadCount})`, value: "unread" },
+            ]}
+          />
+          <Space wrap>
+            <Button icon={<SyncOutlined />} onClick={handleRefresh} loading={loading}>
               Refresh
             </Button>
-            <Button icon={<CheckOutlined />} onClick={handleMarkAllRead}>
+            <Button icon={<CheckOutlined />} onClick={handleMarkAllRead} disabled={unreadCount === 0}>
               Mark all read
             </Button>
             <Popconfirm
@@ -139,8 +158,9 @@ export const NotificationsPage = () => {
               onConfirm={handleClearAll}
               okText="Clear all"
               cancelText="No"
+              disabled={notifications.length === 0}
             >
-              <Button danger icon={<ClearOutlined />}>
+              <Button danger icon={<ClearOutlined />} disabled={notifications.length === 0}>
                 Clear all
               </Button>
             </Popconfirm>
@@ -150,10 +170,19 @@ export const NotificationsPage = () => {
         <Card className="notifications-table-card">
           <Table
             columns={columns}
-            dataSource={notifications}
-            rowKey={(item) => item.id || `notif-${Math.random()}`}
+            dataSource={visibleNotifications}
+            rowKey={(item, idx) => item.id || `notif-${idx}`}
             loading={loading}
             pagination={{ pageSize: 10 }}
+            scroll={{ x: 720 }}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={filter === "unread" ? "No unread notifications" : "You're all caught up"}
+                />
+              ),
+            }}
             onRow={(record) => ({ onClick: () => openNotification(record), style: { cursor: "pointer" } })}
           />
         </Card>

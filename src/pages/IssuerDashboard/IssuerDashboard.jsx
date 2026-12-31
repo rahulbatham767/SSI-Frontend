@@ -261,7 +261,12 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
 
   const handleAddAttribute = () => {
     const trimmed = newAttributeInput.trim();
-    if (trimmed && !schemaAttributes.includes(trimmed)) {
+    if (!trimmed) return;
+    if (trimmed.toLowerCase() === "id") {
+      message.warning("Attribute name 'id' is reserved by mobile wallets. Use a more specific name like 'user_id' or 'member_id'.");
+      return;
+    }
+    if (!schemaAttributes.includes(trimmed)) {
       setSchemaAttributes([...schemaAttributes, trimmed]);
       setNewAttributeInput("");
     }
@@ -651,8 +656,8 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
       await issuerService.deleteActivityRecord(recordId);
       message.success("Record deleted");
       loadData();
-    } catch {
-      message.error("The record could not be deleted");
+    } catch (err) {
+      message.error(describeApiError(err, "The record could not be deleted"));
     }
   };
 
@@ -1289,7 +1294,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
               okText="Delete"
               cancelText="No"
             >
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="Delete activity record" />
             </Popconfirm>
           </Space>
         );
@@ -1320,7 +1325,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                 <Tag key={a} color={isMandatory ? "red" : "default"}>
                   {a}
                   {isMandatory && (
-                    <span style={{ color: "#dc2626", fontWeight: 700, marginLeft: 3 }} title="Mandatory (holder must fill)">
+                    <span style={{ color: "var(--error-color)", fontWeight: 700, marginLeft: 3 }} title="Mandatory (holder must fill)">
                       *
                     </span>
                   )}
@@ -2366,7 +2371,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                               <span style={{ fontWeight: 600 }}>
                                 {attr}
                                 {isMandatory && (
-                                  <span style={{ color: "#ef4444", fontWeight: 700, marginLeft: 3 }}>*</span>
+                                  <span style={{ color: "var(--error-color)", fontWeight: 700, marginLeft: 3 }}>*</span>
                                 )}
                               </span>
                             </Checkbox>
@@ -2500,7 +2505,7 @@ const IssuerDashboard = ({ activeTab = "dashboard" }) => {
                               <span className="attribute-name-text">
                                 {attr}
                                 {isMandatory && (
-                                  <span style={{ color: "#ef4444", fontWeight: 700, marginLeft: 3 }}>*</span>
+                                  <span style={{ color: "var(--error-color)", fontWeight: 700, marginLeft: 3 }}>*</span>
                                 )}
                               </span>
                             </div>
